@@ -41,7 +41,12 @@ const inputSpec = InputSpec.of({
       [unset]: i18n('Choose storage'),
       [LOCAL_STORAGE_ID]: localLabel,
     }
-    for (const grant of writableGrants) values[grant.id] = grant.name
+    for (const grant of writableGrants) {
+      values[grant.id] =
+        grant.availability === 'unavailable'
+          ? i18n('${name} (unavailable)', { name: grant.name })
+          : grant.name
+    }
     const selected = await storeJson.read((s) => s.storage).once()
     if (selected && selected !== LOCAL_STORAGE_ID && !values[selected])
       values[selected] = i18n('Previously selected volume is unavailable')
@@ -103,13 +108,28 @@ const inputSpec = InputSpec.of({
       disabled: false,
     }
   }),
+
+  thermalProtection: Value.select({
+    name: i18n('Thermal protection'),
+    description: i18n(
+      'Protects compact servers from overheating during sync by dynamically throttling Nethermind CPU cores and disk I/O without restarting. Changes apply immediately without interrupting sync.',
+    ),
+    default: 'auto',
+    values: {
+      auto: i18n('Automatic (Recommended)'),
+      quiet: i18n('Low Heat / Quiet'),
+      off: i18n('Monitoring Only'),
+    },
+  }),
 })
 
 export const configure = sdk.Action.withInput(
   'configure',
   async () => ({
     name: i18n('Settings'),
-    description: i18n('Choose storage, history retention, and peer settings.'),
+    description: i18n(
+      'Choose storage, history retention, peer limits, and thermal protection.',
+    ),
     warning: lowRamWarning,
     allowedStatuses: 'any',
     group: i18n('Configuration'),
@@ -125,6 +145,7 @@ export const configure = sdk.Action.withInput(
       history: store.history,
       executionPort: store.executionPort,
       executionPeers: Math.min(store.executionPeers, maxPeers),
+      thermalProtection: store.thermalProtection,
     }
   },
   async ({ effects, input }) => {
@@ -166,9 +187,9 @@ export const configure = sdk.Action.withInput(
       const grant = (await sdk.getSharedVolumes(effects).once()).find(
         (v) => v.id === input.storage,
       )
-      if (!grant || grant.readonly)
+      if (!grant || grant.readonly || grant.availability === 'unavailable')
         throw new Error(
-          i18n('Grant read/write access to the selected volume and try again.'),
+          i18n('Grant read/write access to an available volume and try again.'),
         )
     }
 
@@ -179,13 +200,21 @@ export const configure = sdk.Action.withInput(
         ),
       )
 
-    const oldPort = await storeJson.read((s) => s.executionPort).once()
+    const prev = await storeJson.read().once()
+    const oldPort = prev?.executionPort
+    const restartRequired =
+      !prev ||
+      prev.storage !== input.storage ||
+      prev.history !== input.history ||
+      prev.executionPort !== input.executionPort ||
+      prev.executionPeers !== input.executionPeers
 
     await storeJson.merge(effects, {
       storage: input.storage,
       history: input.history,
       executionPort: input.executionPort,
       executionPeers: input.executionPeers,
+      thermalProtection: input.thermalProtection,
     })
 
     if (oldPort && oldPort !== input.executionPort) {
@@ -195,9 +224,13 @@ export const configure = sdk.Action.withInput(
     return {
       version: '1',
       title: i18n('Configuration saved'),
-      message: i18n(
-        'The service restarts when settings change. Confirm the advertised external port matches the peer port.',
-      ),
+      message: restartRequired
+        ? i18n(
+            'The service restarts when settings change. Confirm the advertised external port matches the peer port.',
+          )
+        : i18n(
+            'Thermal protection updated immediately without restarting Nethermind.',
+          ),
       result: null,
     }
   },

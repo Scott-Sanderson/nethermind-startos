@@ -8,9 +8,19 @@
 ## Getting set up
 
 1. Open **Actions → Configuration → Settings** and choose where to store the blockchain: either the StartOS data drive (shown with its free and total capacity) or a shared volume you have granted read/write access to. Mainnet rolling expiry requires at least 750 GiB (1 TB+ SSD recommended); switching storage later does not move existing data.
-2. Choose your history retention policy, peer port, and maximum peer count. **Rolling expiry** is the default and keeps roughly five months of blocks and receipts. **Post-Merge** (1.3 TiB+) and **Full** (1.8 TiB+) require substantially more space, and recovering expired history later may require a fresh sync.
+2. Choose your history retention policy, peer port, maximum peer count, and **Thermal protection** mode. **Rolling expiry** is the default and keeps roughly five months of blocks and receipts. **Post-Merge** (1.3 TiB+) and **Full** (1.8 TiB+) require substantially more space, and recovering expired history later may require a fresh sync.
 3. Install and start a compatible Ethereum consensus client (such as **Nimbus**). Nethermind cannot sync on its own without a consensus client driving it.
-4. Start Nethermind and monitor **Execution Sync**, **Peer Network**, **Peers**, **Log Health**, and **Disk Space**. Wait until both Nethermind and your consensus client report synced before relying on balances or sending transactions. Avoid restarting Nethermind while initial Snap Sync is in progress — interrupting flat Snap Sync forces Nethermind to clear and restart that phase from scratch.
+4. Start Nethermind and monitor **Execution Sync**, **Peer Network**, **Peers**, **Temperature**, **System Resources**, **Log Health**, and **Disk Space**. Wait until both Nethermind and your consensus client report synced before relying on balances or sending transactions. Avoid restarting Nethermind while initial Snap Sync is in progress — interrupting flat Snap Sync forces Nethermind to clear and restart that phase from scratch.
+
+## Temperature, thermal throttling, and system resources
+
+Initial Ethereum syncing is CPU- and disk-intensive and can heat up compact servers. Nethermind monitors your hardware's CPU and NVMe temperatures alongside overall CPU, memory, and disk load:
+
+- **Automatic (Recommended)**: automatically throttles Nethermind's CPU cores and disk I/O priority if your CPU (≥ 80°C) or NVMe drive (≥ 68°C) runs hot, stepping down further if temperatures climb higher and restoring full speed once the server cools down. Throttling happens live without restarting Nethermind or interrupting Snap Sync.
+- **Low Heat / Quiet**: proactively limits Nethermind to half your CPU cores and reduced I/O priority at all times to keep fan noise and heat low, while still engaging heavier throttling if temperatures rise.
+- **Monitoring Only**: displays temperatures and sends overheating alerts without throttling Nethermind.
+
+Changing **Thermal protection** on its own in **Settings** applies immediately without restarting Nethermind. If you see persistent overheating warnings or critically low RAM, ensure your server has clear airflow, lower **Maximum execution peers** in **Settings**, or temporarily stop other heavy services during initial sync. You can run **Actions → Maintenance → System & Log Summary** at any time for a copyable snapshot of sensors, resource pressure, and recent log health.
 
 ## Peer connections and StartTunnel
 
@@ -27,6 +37,13 @@ To switch between StartTunnel and your local public IP (for example, if a VPS ba
 ## Connect a wallet
 
 After both Nethermind and your consensus client are synced, copy the private **Wallet RPC** address into your wallet's Ethereum Mainnet network settings (chain ID **1**, currency **ETH**). Your wallet signs transactions locally; never enter your recovery phrase anywhere on the server. Wallet RPC has no application password, so keep it on trusted private addresses only and do not expose it to the public internet. HTTPS clients must trust your StartOS root certificate.
+
+## Exploring your node and the Ethereum network
+
+Under **Actions → Explorer**, two on-demand dashboards let you inspect what your node is seeing without relying on third-party block explorers:
+
+- **Connected Peers**: shows which countries your peers are in (with flag emojis via an on-demand GeoIP lookup), residential/ISP vs. datacenter breakdown, a client-diversity bar chart, a Community Helper badge when you contribute more inbound peer slots than outbound, a detailed per-peer table, and your copyable enode URI.
+- **Ethereum Pulse**: reads directly from your own node to show chain head and finality status, live gas and blob fees with 20-block trend sparklines, EIP-1559 ETH burn, recent TPS and block builders, local mempool depth, a table of the latest 16 blocks, and your node's session validation scorecard (blocks, transactions, gas, blobs, and execution speed).
 
 ## Backups
 

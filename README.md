@@ -9,7 +9,7 @@
 > the upstream documentation is accurate and fully applicable — see the
 > Documentation section of `instructions.md` for links.
 
-Packaging of the [Nethermind](https://github.com/NethermindEth/nethermind) Ethereum Mainnet execution client for StartOS, with RAM- and disk-aware tuning, shared-volume storage support, and gateway-consistency monitoring.
+Packaging of the [Nethermind](https://github.com/NethermindEth/nethermind) Ethereum Mainnet execution client for StartOS, with RAM-, CPU-, thermal-, and disk-aware tuning, shared-volume storage support, and gateway-consistency monitoring.
 
 ---
 
@@ -34,7 +34,7 @@ Packaging of the [Nethermind](https://github.com/NethermindEth/nethermind) Ether
 
 This package runs the upstream `nethermind/nethermind` OCI image directly on `x86_64` and `aarch64` with CPU emulation disabled (`emulateMissing: false`) and a 12 GiB host RAM requirement (`hardwareRequirements.ram`). One subcontainer (`nethermind`) runs a `prepare-execution` oneshot followed by the `nethermind` daemon with a 120-second `SIGTERM` shutdown timeout so RocksDB can flush cleanly.
 
-At startup, `main.ts` scales `--Init.MemoryHint` and `--Pruning.CacheMb` from the container's available RAM (`os.totalmem()`, which excludes StartOS's 1 GiB reserve), reserving 4–6 GiB for a co-resident consensus client and other services. The computed budget is logged at every start.
+At startup, `main.ts` scales `--Init.MemoryHint` and `--Pruning.CacheMb` from the container's available RAM (`os.totalmem()`, which excludes StartOS's 1 GiB reserve), reserving 4–6 GiB for a co-resident consensus client and other services, and caps `--Sync.MaxProcessingThreads` on multi-core hosts (`cores - 1` on 4–7 cores, `cores - 2` on 8+ cores) so initial sync leaves headroom for StartOS and the consensus client. The computed budget is logged at every start.
 
 ## Volume and Data Layout
 
@@ -52,7 +52,7 @@ When a granted read/write shared volume is selected in Settings, it is mounted a
 
 One package-owned JSON file stores configuration and generated secrets.
 
-- `config/store.json`: stores `storage`, `history`, `executionPort`, `executionPeers`, and `jwtSecret`. Any change to `store.json` restarts `main`; `setInterfaces` watches only `executionPort`.
+- `config/store.json`: stores `storage`, `history`, `executionPort`, `executionPeers`, `thermalProtection`, `fullySynced`, and `jwtSecret`. `main` watches only startup-relevant fields (`storage`, `history`, `executionPort`, `executionPeers`), so toggling `thermalProtection` or recording `fullySynced` never restarts Nethermind; `setInterfaces` watches only `executionPort`.
 
 ## Dependencies
 
@@ -65,7 +65,7 @@ Three bindings separate private wallet RPC, bridge-only Engine API traffic, and 
 - **Wallet RPC** (`wallet-rpc`, port `8545`, `http` with StartOS TLS): serves `Eth`, `Net`, and `Web3` JSON-RPC modules with no application password.
 - **Engine API** (`engine-api`, port `8551`, TCP, unexported): bound without an exported interface so it is reachable only on the StartOS bridge (`getBridgeAddress`) and authenticated via `/run/engine-auth/jwt.hex`.
 - **Execution Peers** (`execution-peers`, configurable TCP+UDP port, default `30303`): P2P and discovery traffic. Changing `executionPort` in Settings retires the previous port binding via `MultiHost.retirePort()`.
-- **Admin RPC** (`127.0.0.1:8546`, or `8547` if `executionPort` is `8546`): loopback-only listener used by health checks for `admin_peers` and `admin_nodeInfo`; never bound or exported.
+- **Admin RPC** (`127.0.0.1:8546`, or `8547` if `executionPort` is `8546`): loopback-only listener serving `admin` and `txpool` namespaces for health checks and Explorer actions (`admin_peers`, `admin_nodeInfo`, `txpool_status`); never bound or exported.
 
 `main.ts` intentionally does not watch `getOutboundGateway` or interface addresses with `.const()`, so toggling StartTunnel vs. local WAN addresses and switching the outbound gateway never forces intermediate restarts.
 
@@ -75,9 +75,12 @@ On container init, `seed` initializes `config/store.json` defaults, generates a 
 
 ## Actions
 
-One configuration action manages storage, history retention, and peer limits.
+Four actions manage configuration, live network exploration, and diagnostics.
 
-- `configure` (**Settings**, under **Configuration**): selects the storage target (annotating the StartOS data drive with free/total capacity and refusing local-drive selections too small for the chosen history mode), sets history retention (`rolling`, `post-merge`, `full`), configures the P2P TCP/UDP port (retiring the old binding on change), and caps `executionPeers` to 50 on devices with less than 16 GB of RAM while showing a low-RAM warning. Never returns the Engine JWT.
+- `configure` (**Settings**, under **Configuration**): selects the storage target (annotating the StartOS data drive with free/total capacity, flagging unavailable shared volumes, and refusing local-drive selections too small for the chosen history mode), sets history retention (`rolling`, `post-merge`, `full`), configures the P2P TCP/UDP port (retiring the old binding on change), caps `executionPeers` to 50 on devices with less than 16 GB of RAM while showing a low-RAM warning, and selects **Thermal protection** (`auto`, `quiet`, `off` — applied immediately without restarting Nethermind when changed on its own). Never returns the Engine JWT.
+- `connected-peers` (**Connected Peers**, under **Explorer**, `only-running`): queries loopback `admin_peers` and `admin_nodeInfo` and performs an on-demand batch GeoIP lookup (`ip-api.com/batch`, only when clicked, degrading cleanly if offline) to show country reach with flag emojis, residential/ISP vs. datacenter counts, a Community Helper badge when contributing more inbound than outbound slots, a monospace client-diversity bar chart, a full copyable/downloadable per-peer table (flag, location, client & version, OS/arch, direction, protocol, host type, and IP:port), and your node's copyable enode URI.
+- `ethereum-pulse` (**Ethereum Pulse**, under **Explorer**, `only-running`): reads 100% locally from Nethermind (`eth_getBlockByNumber`, `eth_feeHistory`, `eth_blobBaseFee`, `eth_maxPriorityFeePerGas`, loopback `txpool_status`) plus in-memory session validation counters to display chain head & finality health, gas & blob fee market with 20-block Unicode sparklines and ETH cost estimates, EIP-1559 ETH burn, live TPS / gas fullness / L2 blobs / decoded block builders, local mempool depth, your node's session validation scorecard, and a copyable/downloadable table of the last 16 blocks.
+- `diagnostics` (**System & Log Summary**, under **Maintenance**): returns a copyable/downloadable plain-text report combining live hardware temperature sensors, active thermal throttle state, CPU/load/memory/PSI resource pressure, computed memory/thread budget, and categorized `LogMonitor` statistics and recent notable log lines.
 
 ## Tasks
 
@@ -87,14 +90,16 @@ One critical task gates service startup on valid storage.
 
 ## Health Checks
 
-Six checks report Engine readiness, sync progress, peer-network/gateway alignment, peer counts, automated log health, and disk space.
+Eight checks report Engine readiness, sync progress, peer-network/gateway alignment, peer counts, hardware temperature and thermal throttling, system resource pressure, automated log health, and disk space.
 
 - `nethermind` (**Execution RPC**): daemon readiness check on TCP port `8551` (120 s grace period).
-- `execution-sync` (**Execution Sync**): queries `eth_syncing` and `eth_getBlockByNumber` and parses Nethermind's live Snap / Old Headers / Old Bodies / Old Receipts / DB-clearing / pivot-header-target output from stdout so users see phase percentages, ETAs (after 2+ minutes of smooth progress), target block height during snap sync, atomic block catch-up fractions once block execution begins, and the synced block number once caught up. Shows a waiting state (`waiting: true`) while awaiting a consensus client.
-- `peer-ports` (**Peer Network**): verifies external port assignment matches `executionPort`, checks inbound vs. outbound gateway consistency with `sdk.host.getAddressGateways`, and compares `admin_nodeInfo.ip` against the active gateway's public IP so the user knows when a single restart is needed after switching between StartTunnel and local WAN. Uses an event-driven trigger on `execution-peers` and `getOutboundGateway` so port and gateway edits update immediately without restarting Nethermind. Does not perform an external connectivity probe.
-- `peers` (**Peers**): reports inbound and outbound peer counts from loopback `admin_peers`.
-- `log-health` (**Log Health**): scans Nethermind's live stdout/stderr stream in real time, filtering out known benign snap-sync and P2P weather while translating actionable issues (out-of-memory, storage/RocksDB errors, Engine JWT authentication failures, clock skew, consensus client silence, snap sync restarts, and error bursts) into plain-English dashboard status and rate-limited StartOS notifications (at most once per 6 hours per category).
-- `storage` (**Disk Space**): runs `df -PB1 /chain` every 5 minutes inside the subcontainer (covering both the StartOS data drive and shared volumes); reports `failure` below 50 GiB free and warns below 250 GiB free (Nethermind's minimum headroom for state pruning).
+- `execution-sync` (**Execution Sync**): queries `eth_syncing` and `eth_getBlockByNumber` (tolerating single transient RPC timeouts during heavy I/O before failing) and parses Nethermind's live Snap / Old Headers / Old Bodies / Old Receipts / DB-clearing / pivot-header-target / block-processing output from stdout. Shows phase percentages, ETAs (after 2+ minutes of smooth progress), target block height during snap sync, atomic block catch-up fractions once block execution begins, inline thermal-throttle status if throttled during sync, block height and lag if waiting on consensus, and synced block height with head age and block processing latency once caught up. Posts a one-shot StartOS notification when initial sync completes.
+- `peer-ports` (**Peer Network**): verifies external port assignment matches `executionPort`, checks inbound vs. outbound gateway consistency with `sdk.host.getAddressGateways`, notes additional enabled public addresses, and compares `admin_nodeInfo.ip` against the active gateway's public IP so the user knows when a single restart is needed after switching between StartTunnel and local WAN. Uses an event-driven trigger on `execution-peers` and `getOutboundGateway` so port and gateway edits update immediately without restarting Nethermind. Does not perform an external connectivity probe.
+- `peers` (**Peers**): reports total vs. configured max, inbound, and outbound peer counts from loopback `admin_peers` (with single-error retry tolerance and low-peer notice below 5 peers).
+- `thermals` (**Temperature**): reads Linux sysfs temperature sensors (`/sys/class/hwmon` with `/sys/class/thermal` fallback) for CPU and NVMe temperatures and drives a hysteresis-guarded thermal controller (`ThermalController` in `startos/systemMonitor.ts`). In **Automatic** mode (default), dynamically throttles all running Nethermind threads without restarting using reversible CPU affinity and disk I/O scheduling (`taskset -acp`, `ionice`) at Level 1 (50% cores, low best-effort I/O priority at CPU ≥ 80°C or NVMe ≥ 68°C) and Level 2 (25% cores, idle I/O class at CPU ≥ 88°C or NVMe ≥ 74°C), releasing only after cooling past an 8°C hysteresis band and a 60 s hold. **Low Heat / Quiet** holds Level 1 as a baseline (escalating to Level 2 at CPU ≥ 82°C or NVMe ≥ 70°C); **Monitoring Only** never throttles. Critical overheating (CPU ≥ 95°C or NVMe ≥ 80°C) reports `failure` and fires a rate-limited StartOS error notification with cooling guidance. Wakes immediately via `.onChange()` when **Thermal protection** changes in Settings. Reports `disabled` on virtualized hardware without thermal sensors.
+- `resources` (**System Resources**): samples `/proc/stat`, `/proc/meminfo`, `os.loadavg()`, `/proc/pressure/*` (Linux PSI), and Nethermind's own `VmRSS` every 20 s (10 s under pressure). Reports CPU utilization, load average, RAM usage/free capacity, and Nethermind RSS; surfaces amber (`loading`) warnings for sustained CPU saturation (≥ 90% or load > 1.25× cores), high memory usage (≥ 88% or < 2 GiB free), or heavy disk I/O wait/stalls; reports `failure` and sends a rate-limited warning notification on critically low RAM (≥ 95% used and < 768 MiB free, or severe memory PSI stalls).
+- `log-health` (**Log Health**): scans Nethermind's live stdout/stderr stream in real time (including multi-line `.NET` exception stack traces), filtering out known benign snap-sync and P2P weather while translating actionable issues (out-of-memory, storage/RocksDB errors, Engine JWT authentication failures, clock skew, consensus client silence, snap sync restarts, and error bursts) into plain-English dashboard status, rate-limited StartOS notifications with markdown troubleshooting details (at most once per 6 hours per category), and ephemeral diagnostics persisted for **System & Log Summary**.
+- `storage` (**Disk Space**): checks `/chain` capacity every 5 minutes (using instant `statfs()` for the StartOS data drive and timeout-bounded `df -PB1 /chain` for shared volumes, retaining the last valid reading across transient failures); displays free/total space and used percentage, warns below 250 GiB free (Nethermind's minimum headroom for state pruning), reports `failure` below 50 GiB free, and sends rate-limited StartOS notifications on low or critical space.
 
 ## Backups and Restore
 
@@ -126,6 +131,9 @@ interfaces:
   execution-peers: { type: p2p, port: 30303 }
 actions:
   - configure
+  - connected-peers
+  - ethereum-pulse
+  - diagnostics
 tasks:
   - { action: configure, severity: critical }
 health_checks:
@@ -133,6 +141,8 @@ health_checks:
   - execution-sync
   - peer-ports
   - peers
+  - thermals
+  - resources
   - log-health
   - storage
 ```

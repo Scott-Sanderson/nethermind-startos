@@ -1,4 +1,4 @@
-import { statfs } from 'node:fs/promises'
+import { readFile, statfs, writeFile } from 'node:fs/promises'
 import { totalmem } from 'node:os'
 import { sdk } from './sdk'
 
@@ -134,6 +134,13 @@ export function formatDuration(ms: number): string {
   return `${mins}m`
 }
 
+export function formatAgeShort(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s}s`
+  return formatDuration(s * 1000)
+}
+
+const MAX_PARTIAL_CHARS = 8192
 const ANSI_RE = /\x1b\[[0-9;]*m/g
 const SNAP_PROGRESS_RE = /\|\s*Snap\s+([^:]+?):\s*\(\s*([\d.]+)\s*%\s*\)/i
 const PHASE_PROGRESS_RE =
@@ -142,6 +149,7 @@ const CHANGING_SYNC_RE =
   /Changing sync\s+.+?\s+to\s+(.+?)\s+at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)\s*\|\s*peer:\s*(\d+)\s*\|\s*state:\s*(\d+)/i
 const CLEARING_DB_RE =
   /Clearing database|Flat snap sync cannot resume a previous run/i
+const PROCESSED_BLOCK_RE = /\|\s*Processed\s+(\d+)\s*\|\s*([\d.]+)\s*ms/i
 
 type PhaseSample = {
   label: string
@@ -168,13 +176,17 @@ export type SyncSnapshot = {
   header: number | null
   target: number | null
   state: number | null
+  lastBlockNumber: number | null
+  lastBlockMs: number | null
+  lastBlockAt: number | null
 }
 
 /**
  * Tracks live Nethermind sync progress lines (Snap, Old Headers, Old Bodies,
- * Old Receipts, Beacon Headers, DB clearing, and pivot/header/target/state
- * transitions) from stdout so the health check can report detailed progress
- * even while `eth_syncing` reports `currentBlock: 0x0`.
+ * Old Receipts, Beacon Headers, DB clearing, pivot/header/target/state
+ * transitions, and live block execution timings) from stdout so the health
+ * check can report detailed progress even while `eth_syncing` reports
+ * `currentBlock: 0x0`.
  */
 export class SyncProgressTracker {
   private readonly phases = new Map<string, PhaseSample>()
@@ -185,11 +197,16 @@ export class SyncProgressTracker {
   private header: number | null = null
   private target: number | null = null
   private state: number | null = null
+  private lastBlockNumber: number | null = null
+  private lastBlockMs: number | null = null
+  private lastBlockAt: number | null = null
 
   feed(chunk: Buffer | string): void {
     const text = this.partial + chunk.toString()
     const lines = text.split(/\r?\n/)
-    this.partial = lines.pop() ?? ''
+    const tail = lines.pop() ?? ''
+    this.partial =
+      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
     const now = Date.now()
     for (const raw of lines) {
       const line = raw.replace(ANSI_RE, '')
@@ -198,6 +215,18 @@ export class SyncProgressTracker {
   }
 
   private parseLine(line: string, now: number): void {
+    const processed = PROCESSED_BLOCK_RE.exec(line)
+    if (processed) {
+      const num = Number(processed[1])
+      const ms = Number(processed[2])
+      if (Number.isSafeInteger(num) && Number.isFinite(ms)) {
+        this.lastBlockNumber = num
+        this.lastBlockMs = ms
+        this.lastBlockAt = now
+      }
+      return
+    }
+
     if (CLEARING_DB_RE.test(line)) {
       if (this.clearingDbSince === null) this.clearingDbSince = now
       this.phases.delete('snap')
@@ -320,6 +349,8 @@ export class SyncProgressTracker {
               ? 3
               : 4
     active.sort((a, b) => order(a.key) - order(b.key))
+    const freshBlock =
+      this.lastBlockAt !== null && now - this.lastBlockAt <= 120_000
     return {
       phases: active,
       clearingDbSince: this.clearingDbSince,
@@ -328,6 +359,9 @@ export class SyncProgressTracker {
       header: this.header,
       target: this.target,
       state: this.state,
+      lastBlockNumber: freshBlock ? this.lastBlockNumber : null,
+      lastBlockMs: freshBlock ? this.lastBlockMs : null,
+      lastBlockAt: freshBlock ? this.lastBlockAt : null,
     }
   }
 }
@@ -354,6 +388,27 @@ export type LogHealthSnapshot = {
   minorWarnings15m: number
 }
 
+export type PersistedDiagnostics = {
+  startedAt: string
+  updatedAt: string
+  status: 'clean' | 'warning' | 'failure'
+  linesScanned: number
+  benignIgnored: number
+  minorWarnings15m: number
+  categories: Record<LogIssueKind, { total: number; lastSeen: string | null }>
+  recentLines: Array<{ time: string; kind: LogIssueKind; line: string }>
+  throttle?: {
+    mode: string
+    level: number
+    cpuList: string
+    allowedCores: number
+    totalCores: number
+    critical: boolean
+  }
+}
+
+export const DIAGNOSTICS_PATH = '/tmp/nethermind-diagnostics.json'
+
 // Known benign log weather during normal Ethereum sync/peering that should
 // never alarm a non-technical user.
 const BENIGN_LOG_PATTERNS: RegExp[] = [
@@ -363,12 +418,27 @@ const BENIGN_LOG_PATTERNS: RegExp[] = [
 ]
 
 const ERROR_ANSI_RE = /^\x1b\[(?:91|31)m/
-const WARN_ANSI_RE = /^\x1b\[93m/
+const WARN_ANSI_RE = /^\x1b\[(?:93|33)m/
 const EXPLICIT_ERROR_RE = /\|\s*(?:ERROR|FATAL)\s*\||Unhandled exception/i
+const EXPLICIT_WARN_RE = /\|\s*WARN\s*\|/i
 const EXPLICIT_FATAL_RE = /\|\s*FATAL\s*\||Unhandled exception/i
+const TIMESTAMP_PREFIX_RE = /^\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2}:\d{2}\s*\|/
+const STACK_CONTINUATION_RE =
+  /^(?:\s+at\s+|\s*--->\s*|\s+---\s+End of inner exception)/
 
 const CRITICAL_TTL_MS = 60 * 60_000
 const WARNING_TTL_MS = 15 * 60_000
+const MAX_RECENT_LINES = 20
+
+const ALL_LOG_KINDS: readonly LogIssueKind[] = [
+  'oom',
+  'storage-error',
+  'jwt-auth',
+  'clock-skew',
+  'consensus-silent',
+  'snap-restarted',
+  'error-burst',
+]
 
 /**
  * Scans Nethermind's live stdout/stderr stream in real time, filtering out
@@ -377,19 +447,39 @@ const WARNING_TTL_MS = 15 * 60_000
  */
 export class LogMonitor {
   private partial = ''
+  private readonly startedAt = new Date().toISOString()
+  private linesScanned = 0
+  private benignIgnored = 0
   private readonly issues = new Map<LogIssueKind, LogIssue>()
+  private readonly categoryTotals = new Map<
+    LogIssueKind,
+    { total: number; lastSeen: string | null }
+  >()
+  private readonly recentLines: Array<{
+    time: string
+    kind: LogIssueKind
+    line: string
+  }> = []
   private readonly errorTimestamps: number[] = []
   private readonly minorWarnTimestamps: number[] = []
   private lastErrorSnippet = ''
   private waitingForkchoiceSince: number | null = null
   private lastNotifiedAt = new Map<LogIssueKind, number>()
+  private inErrorBlock = false
+  private lastPersistedAt = 0
 
-  constructor(private readonly onNotify?: (issue: LogIssue) => void) {}
+  constructor(private readonly onNotify?: (issue: LogIssue) => void) {
+    for (const kind of ALL_LOG_KINDS) {
+      this.categoryTotals.set(kind, { total: 0, lastSeen: null })
+    }
+  }
 
   feed(chunk: Buffer | string): void {
     const text = this.partial + chunk.toString()
     const lines = text.split(/\r?\n/)
-    this.partial = lines.pop() ?? ''
+    const tail = lines.pop() ?? ''
+    this.partial =
+      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
     const now = Date.now()
     for (const raw of lines) {
       if (raw.trim().length > 0) this.inspectLine(raw, now)
@@ -397,10 +487,22 @@ export class LogMonitor {
   }
 
   private inspectLine(raw: string, now: number): void {
+    this.linesScanned++
     const isAnsiError = ERROR_ANSI_RE.test(raw)
     const isAnsiWarn = WARN_ANSI_RE.test(raw)
-    const clean = raw.replace(ANSI_RE, '').trim()
+    const stripped = raw.replace(ANSI_RE, '')
+    const clean = stripped.trim()
     if (!clean) return
+
+    const hasTimestamp = TIMESTAMP_PREFIX_RE.test(clean)
+    const isContinuation =
+      this.inErrorBlock &&
+      !hasTimestamp &&
+      (STACK_CONTINUATION_RE.test(stripped) || /^\s+/.test(stripped))
+
+    if (hasTimestamp) {
+      this.inErrorBlock = false
+    }
 
     // Clear consensus-silent immediately when ForkChoice resumes.
     if (/Received ForkChoice/i.test(clean)) {
@@ -424,12 +526,19 @@ export class LogMonitor {
     }
 
     if (BENIGN_LOG_PATTERNS.some((re) => re.test(clean))) {
-      if (isAnsiWarn) this.minorWarnTimestamps.push(now)
+      this.benignIgnored++
+      if (isAnsiWarn || EXPLICIT_WARN_RE.test(clean))
+        this.minorWarnTimestamps.push(now)
       return
     }
 
-    const isError = isAnsiError || EXPLICIT_ERROR_RE.test(clean)
-    const isWarnOrError = isError || isAnsiWarn
+    const isError =
+      isAnsiError || EXPLICIT_ERROR_RE.test(clean) || isContinuation
+    const isWarn = isAnsiWarn || EXPLICIT_WARN_RE.test(clean)
+    const isWarnOrError = isError || isWarn
+    if (isAnsiError || EXPLICIT_ERROR_RE.test(clean)) {
+      this.inErrorBlock = true
+    }
 
     if (
       isWarnOrError &&
@@ -470,7 +579,8 @@ export class LogMonitor {
     }
 
     const isFatal = EXPLICIT_FATAL_RE.test(clean)
-    if (isError) {
+    // Only count primary error lines (not stack-trace continuation lines) toward error bursts.
+    if ((isAnsiError || EXPLICIT_ERROR_RE.test(clean)) && !isContinuation) {
       this.errorTimestamps.push(now)
       this.pruneOld(this.errorTimestamps, now, WARNING_TTL_MS)
       this.lastErrorSnippet = this.trimSnippet(clean)
@@ -487,7 +597,7 @@ export class LogMonitor {
       return
     }
 
-    if (isAnsiWarn) {
+    if (isWarn && !isContinuation) {
       this.minorWarnTimestamps.push(now)
     }
   }
@@ -510,14 +620,27 @@ export class LogMonitor {
     explicitCount?: number,
   ): void {
     const prev = this.issues.get(kind)
+    const snippet = this.trimSnippet(rawLine)
     const issue: LogIssue = {
       kind,
       severity,
       count: explicitCount ?? (prev ? prev.count + 1 : 1),
       lastAt: now,
-      snippet: this.trimSnippet(rawLine),
+      snippet,
     }
     this.issues.set(kind, issue)
+
+    const iso = new Date(now).toISOString()
+    const stats = this.categoryTotals.get(kind) ?? { total: 0, lastSeen: null }
+    stats.total += 1
+    stats.lastSeen = iso
+    this.categoryTotals.set(kind, stats)
+
+    this.recentLines.push({ time: iso, kind, line: snippet })
+    if (this.recentLines.length > MAX_RECENT_LINES) {
+      this.recentLines.shift()
+    }
+
     if (shouldNotify && this.onNotify) {
       const lastNotified = this.lastNotifiedAt.get(kind) ?? 0
       // Rate-limit StartOS notifications to at most once every 6 hours per category.
@@ -558,5 +681,62 @@ export class LogMonitor {
       topIssue,
       minorWarnings15m: this.minorWarnTimestamps.length,
     }
+  }
+
+  buildDiagnostics(
+    throttle?: PersistedDiagnostics['throttle'],
+  ): PersistedDiagnostics {
+    const snap = this.snapshot()
+    const status: PersistedDiagnostics['status'] = !snap.topIssue
+      ? 'clean'
+      : snap.topIssue.severity === 'critical'
+        ? 'failure'
+        : 'warning'
+    const categories = {} as PersistedDiagnostics['categories']
+    for (const kind of ALL_LOG_KINDS) {
+      const entry = this.categoryTotals.get(kind)
+      categories[kind] = {
+        total: entry?.total ?? 0,
+        lastSeen: entry?.lastSeen ?? null,
+      }
+    }
+    return {
+      startedAt: this.startedAt,
+      updatedAt: new Date().toISOString(),
+      status,
+      linesScanned: this.linesScanned,
+      benignIgnored: this.benignIgnored,
+      minorWarnings15m: snap.minorWarnings15m,
+      categories,
+      recentLines: [...this.recentLines],
+      throttle,
+    }
+  }
+
+  async persistDiagnostics(
+    throttle?: PersistedDiagnostics['throttle'],
+    force = false,
+  ): Promise<void> {
+    const now = Date.now()
+    if (!force && now - this.lastPersistedAt < 60_000) return
+    this.lastPersistedAt = now
+    try {
+      await writeFile(
+        DIAGNOSTICS_PATH,
+        JSON.stringify(this.buildDiagnostics(throttle)),
+        'utf8',
+      )
+    } catch {
+      // Ephemeral diagnostics file is best-effort only.
+    }
+  }
+}
+
+export async function readPersistedDiagnostics(): Promise<PersistedDiagnostics | null> {
+  try {
+    const raw = await readFile(DIAGNOSTICS_PATH, 'utf8')
+    return JSON.parse(raw) as PersistedDiagnostics
+  } catch {
+    return null
   }
 }

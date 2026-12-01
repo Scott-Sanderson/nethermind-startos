@@ -9,6 +9,8 @@ export const storeJson = FileHelper.json(
     history: z.enum(['rolling', 'post-merge', 'full']).catch('rolling'),
     executionPort: port(30303),
     executionPeers: z.number().int().min(1).max(200).catch(50),
+    thermalProtection: z.enum(['auto', 'quiet', 'off']).catch('auto'),
+    fullySynced: z.boolean().catch(false),
     jwtSecret: z.string().nullable().catch(null),
   }),
 )

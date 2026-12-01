@@ -10,14 +10,28 @@ import {
   WALLET_RPC_PORT,
   LogIssue,
   LogMonitor,
+  PersistedDiagnostics,
   SyncProgressTracker,
   asObject,
   computeMemoryBudget,
+  formatAgeShort,
   formatDuration,
   formatStorageSize,
+  localDiskUsage,
   parseDfBytes,
   storageReady,
 } from './utils'
+import {
+  RESOURCE_THRESHOLDS,
+  SystemResourceSampler,
+  ThermalController,
+  buildThrottleShellCommand,
+  computeSyncThreads,
+  formatTempSummary,
+  readOnlineCpus,
+  readThermalSensors,
+} from './systemMonitor'
+import { SessionStatsTracker } from './explorer'
 
 async function rpc(
   method: string,
@@ -73,6 +87,38 @@ function formatLogIssue(issue: LogIssue): string {
         count: String(issue.count),
         snippet: issue.snippet,
       })
+  }
+}
+
+function logIssueSteps(kind: LogIssue['kind']): string[] {
+  switch (kind) {
+    case 'oom':
+      return [
+        'Check the System Resources health check for available RAM.',
+        'Lower Maximum execution peers in Actions → Configuration → Settings.',
+        'Stop other memory-heavy services while Nethermind is syncing.',
+      ]
+    case 'storage-error':
+      return [
+        'Check the Disk Space health check and verify your drive has free space.',
+        'Verify your selected storage drive or shared volume is healthy and mounted read/write.',
+        'Run Actions → Maintenance → System & Log Summary to copy details for troubleshooting.',
+      ]
+    case 'jwt-auth':
+      return [
+        'Restart your consensus client (e.g. Nimbus) so it reloads Nethermind’s JWT secret.',
+        'If this occurred after restoring a backup, restart Nethermind first, then restart your consensus client.',
+      ]
+    case 'clock-skew':
+      return [
+        'Verify your StartOS server clock is synchronized via NTP.',
+        'Check that your router or firewall allows outbound NTP (UDP port 123).',
+      ]
+    default:
+      return [
+        'Run Actions → Maintenance → System & Log Summary to inspect recent error lines.',
+        'Check Temperature, System Resources, and Disk Space health checks for related warnings.',
+      ]
   }
 }
 
@@ -145,17 +191,92 @@ function peerNetworkTrigger(
   }
 }
 
+/**
+ * Reactive health-check trigger for Temperature & Thermal Protection: wakes
+ * immediately when the user changes `thermalProtection` in Settings (so mode
+ * changes apply live without restarting Nethermind), and otherwise polls every
+ * 15s (10s when warm/throttled).
+ */
+function thermalTrigger(effects: Parameters<typeof sdk.getOutboundGateway>[0]) {
+  return async function* (getInput: () => { lastResult?: string }) {
+    let done = false
+    let pending = false
+    let wake: (() => void) | null = null
+
+    const notify = () => {
+      if (wake) {
+        const resolve = wake
+        wake = null
+        resolve()
+      } else {
+        pending = true
+      }
+    }
+
+    storeJson
+      .read((s) => s.thermalProtection)
+      .onChange(effects, () => {
+        if (done) return { cancel: true }
+        notify()
+        return { cancel: false }
+      })
+
+    const intervals: Record<string, number> = {
+      starting: 5_000,
+      loading: 10_000,
+      failure: 10_000,
+      disabled: 120_000,
+    }
+
+    try {
+      while (true) {
+        if (pending) {
+          pending = false
+        } else {
+          const { lastResult } = getInput()
+          const ms = lastResult
+            ? (intervals[lastResult] ?? 15_000)
+            : intervals.starting
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              wake = null
+              resolve()
+            }, ms)
+            wake = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+          })
+        }
+        yield
+      }
+    } finally {
+      done = true
+    }
+  }
+}
+
 export const main = sdk.setupMain(async ({ effects }) =>
   sdk.Daemons.dynamic(effects, async ({ effects }) => {
-    const config = await storeJson.read().const(effects)
+    // Watch only startup-relevant fields so changing thermalProtection or
+    // recording fullySynced never interrupts a running sync.
+    const config = await storeJson
+      .read((s) => ({
+        storage: s.storage,
+        history: s.history,
+        executionPort: s.executionPort,
+        executionPeers: s.executionPeers,
+      }))
+      .const(effects)
     const grants = await sdk.getSharedVolumes(effects).const()
     if (!config?.storage || !storageReady(config.storage, grants))
       return sdk.Daemons.of(effects)
 
     const { containerRamBytes, memoryHintBytes, pruningCacheMb } =
       computeMemoryBudget()
+    const syncThreads = computeSyncThreads()
     console.info(
-      `Nethermind resource budget: container RAM ${formatStorageSize(containerRamBytes)}, Init.MemoryHint ${formatStorageSize(memoryHintBytes)}, Pruning.CacheMb ${pruningCacheMb} MB`,
+      `Nethermind resource budget: container RAM ${formatStorageSize(containerRamBytes)}, Init.MemoryHint ${formatStorageSize(memoryHintBytes)}, Pruning.CacheMb ${pruningCacheMb} MB, Sync.MaxProcessingThreads ${syncThreads}`,
     )
 
     const adminPort = config.executionPort === 8546 ? 8547 : 8546
@@ -186,15 +307,48 @@ export const main = sdk.setupMain(async ({ effects }) =>
       'nethermind',
     )
     const syncProgress = new SyncProgressTracker()
+    const sessionStats = new SessionStatsTracker()
+    const thermalController = new ThermalController()
+    const resourceSampler = new SystemResourceSampler()
+    let latestThrottleDiag: PersistedDiagnostics['throttle'] | undefined
+    let fullySynced =
+      (await storeJson.read((s) => s.fullySynced).once()) ?? false
+    let sawSyncing = false
+    let syncConsecutiveErrors = 0
+    let peersConsecutiveErrors = 0
+    let lastDiskUsage: { total: number; available: number } | null = null
+    let lastDiskCriticalNotifyAt = 0
+    let lastDiskLowNotifyAt = 0
+    let lastMemCriticalNotifyAt = 0
+    let lastLogStatus: string = 'clean'
+
     const logMonitor = new LogMonitor((issue) => {
+      const msg = formatLogIssue(issue)
+      const steps = logIssueSteps(issue.kind)
       void sdk.notification
         .create(effects, {
           level: issue.severity === 'critical' ? 'error' : 'warning',
           title: i18n('Nethermind Log Alert'),
-          message: formatLogIssue(issue),
+          message: msg,
+          data: [
+            `## Nethermind Log Alert`,
+            '',
+            msg,
+            '',
+            '### Recommended steps',
+            ...steps.map((s) => `- ${s}`),
+            '',
+            '### Latest matching log line',
+            '```',
+            issue.snippet,
+            '```',
+          ].join('\n'),
         })
         .catch(() => {})
     })
+    void logMonitor.persistDiagnostics(undefined, true)
+    void sessionStats.persist(true)
+
     const history =
       config.history === 'rolling'
         ? ['--History.Pruning=Rolling', '--History.RetentionEpochs=33024']
@@ -232,6 +386,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
             '--data-dir=/chain/nethermind',
             `--Init.MemoryHint=${memoryHintBytes}`,
             `--Pruning.CacheMb=${pruningCacheMb}`,
+            `--Sync.MaxProcessingThreads=${syncThreads}`,
             `--Network.P2PPort=${config.executionPort}`,
             `--Network.DiscoveryPort=${config.executionPort}`,
             `--Network.MaxActivePeers=${config.executionPeers}`,
@@ -239,7 +394,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
             '--JsonRpc.Host=0.0.0.0',
             `--JsonRpc.Port=${WALLET_RPC_PORT}`,
             '--JsonRpc.EnabledModules=Eth,Net,Web3',
-            `--JsonRpc.AdditionalRpcUrls=http://127.0.0.1:${adminPort}|http|admin`,
+            `--JsonRpc.AdditionalRpcUrls=http://127.0.0.1:${adminPort}|http|admin;txpool`,
             '--JsonRpc.EngineHost=0.0.0.0',
             `--JsonRpc.EnginePort=${ENGINE_API_PORT}`,
             '--JsonRpc.JwtSecretFile=/run/engine-auth/jwt.hex',
@@ -249,11 +404,14 @@ export const main = sdk.setupMain(async ({ effects }) =>
             process.stdout.write(chunk)
             syncProgress.feed(chunk)
             logMonitor.feed(chunk)
+            sessionStats.feed(chunk)
+            void sessionStats.persist()
           },
           onStderr: (chunk) => {
             process.stderr.write(chunk)
             syncProgress.feed(chunk)
             logMonitor.feed(chunk)
+            sessionStats.feed(chunk)
           },
           // Give RocksDB time to flush memtables cleanly on stop/restart.
           sigtermTimeout: 120_000,
@@ -280,19 +438,19 @@ export const main = sdk.setupMain(async ({ effects }) =>
           fn: async () => {
             try {
               const syncing = await rpc('eth_syncing')
+              syncConsecutiveErrors = 0
+              const snap = syncProgress.snapshot()
+              const throttleSuffix =
+                thermalController.currentLevel > 0
+                  ? ` • ${i18n('thermally throttled')}`
+                  : ''
+
               if (syncing !== false) {
+                sawSyncing = true
                 const details = asObject(syncing)
                 if (!details) throw new Error('Invalid sync status')
                 const current = parseHexInt(details.currentBlock)
                 const highest = parseHexInt(details.highestBlock)
-                if (current === 0 && highest === 0)
-                  return {
-                    result: 'loading',
-                    waiting: true,
-                    message: i18n('Execution is ready; waiting for consensus'),
-                  }
-
-                const snap = syncProgress.snapshot()
                 const target = highest && highest > 0 ? highest : snap.target
 
                 if (snap.phases.length > 0) {
@@ -318,7 +476,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   }
                   return {
                     result: 'loading',
-                    message: parts.join(' • '),
+                    message: parts.join(' • ') + throttleSuffix,
                   }
                 }
 
@@ -335,9 +493,18 @@ export const main = sdk.setupMain(async ({ effects }) =>
                       i18n(
                         'Preparing Snap Sync: clearing previous state DB (${elapsed})',
                         { elapsed },
-                      ) + blockCtx,
+                      ) +
+                      blockCtx +
+                      throttleSuffix,
                   }
                 }
+
+                if (current === 0 && highest === 0)
+                  return {
+                    result: 'loading',
+                    waiting: true,
+                    message: i18n('Execution is ready; waiting for consensus'),
+                  }
 
                 if (
                   current !== null &&
@@ -350,14 +517,15 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   )
                   return {
                     result: 'loading',
-                    message: i18n(
-                      'Syncing blocks: ${current} / ${highest} (${percentage}%)',
-                      {
-                        current: current.toLocaleString('en-US'),
-                        highest: highest.toLocaleString('en-US'),
-                        percentage: pct,
-                      },
-                    ),
+                    message:
+                      i18n(
+                        'Syncing blocks: ${current} / ${highest} (${percentage}%)',
+                        {
+                          current: current.toLocaleString('en-US'),
+                          highest: highest.toLocaleString('en-US'),
+                          percentage: pct,
+                        },
+                      ) + throttleSuffix,
                   }
                 }
 
@@ -366,33 +534,35 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   const targetStr = snap.target.toLocaleString('en-US')
                   return {
                     result: 'loading',
-                    message: snap.pivot
-                      ? i18n(
-                          'Syncing state nodes (pivot ${pivot}) • Header ${header} / ${target}',
-                          {
-                            pivot: snap.pivot.toLocaleString('en-US'),
-                            header: headerStr,
-                            target: targetStr,
-                          },
-                        )
-                      : i18n(
-                          'Syncing state nodes • Header ${header} / ${target}',
-                          { header: headerStr, target: targetStr },
-                        ),
+                    message:
+                      (snap.pivot
+                        ? i18n(
+                            'Syncing state nodes (pivot ${pivot}) • Header ${header} / ${target}',
+                            {
+                              pivot: snap.pivot.toLocaleString('en-US'),
+                              header: headerStr,
+                              target: targetStr,
+                            },
+                          )
+                        : i18n(
+                            'Syncing state nodes • Header ${header} / ${target}',
+                            { header: headerStr, target: targetStr },
+                          )) + throttleSuffix,
                   }
                 }
 
                 if (target) {
                   return {
                     result: 'loading',
-                    message: i18n('Syncing state (target block ${highest})', {
-                      highest: target.toLocaleString('en-US'),
-                    }),
+                    message:
+                      i18n('Syncing state (target block ${highest})', {
+                        highest: target.toLocaleString('en-US'),
+                      }) + throttleSuffix,
                   }
                 }
                 return {
                   result: 'loading',
-                  message: i18n('Execution is syncing'),
+                  message: i18n('Execution is syncing') + throttleSuffix,
                 }
               }
 
@@ -403,22 +573,87 @@ export const main = sdk.setupMain(async ({ effects }) =>
               const blockNumber = parseHexInt(latest?.number)
               if (timestamp === null) throw new Error('Invalid block')
               const age = Date.now() / 1000 - timestamp
-              if (age < -60 || age > 600)
+              if (age < -60 || age > 600) {
+                sawSyncing = true
                 return {
                   result: 'loading',
                   waiting: true,
-                  message: i18n('Execution is ready; waiting for consensus'),
+                  message:
+                    blockNumber && blockNumber > 0 && age > 600
+                      ? i18n(
+                          'At block ${block} (${age} behind); waiting for consensus',
+                          {
+                            block: blockNumber.toLocaleString('en-US'),
+                            age: formatAgeShort(age),
+                          },
+                        )
+                      : i18n('Execution is ready; waiting for consensus'),
                 }
+              }
+
               syncProgress.clear()
+              if (!fullySynced) {
+                fullySynced = true
+                if (sawSyncing) {
+                  void sdk.notification
+                    .create(effects, {
+                      level: 'success',
+                      title: i18n('Execution Sync Complete'),
+                      message: blockNumber
+                        ? i18n(
+                            'Nethermind has finished syncing Ethereum Mainnet at block ${block}.',
+                            { block: blockNumber.toLocaleString('en-US') },
+                          )
+                        : i18n(
+                            'Nethermind has finished syncing Ethereum Mainnet.',
+                          ),
+                    })
+                    .catch(() => {})
+                }
+                await storeJson
+                  .merge(
+                    effects,
+                    { fullySynced: true },
+                    { allowWriteAfterConst: true },
+                  )
+                  .catch(() => {})
+              }
+
+              if (blockNumber) {
+                const ageStr = formatAgeShort(age)
+                const timingStr =
+                  snap.lastBlockMs !== null
+                    ? `${Math.round(snap.lastBlockMs)} ms/block`
+                    : null
+                return {
+                  result: 'success',
+                  message: timingStr
+                    ? i18n(
+                        'Synced at block ${block} (head ${age} ago • ${timing})',
+                        {
+                          block: blockNumber.toLocaleString('en-US'),
+                          age: ageStr,
+                          timing: timingStr,
+                        },
+                      )
+                    : i18n('Synced at block ${block} (head ${age} ago)', {
+                        block: blockNumber.toLocaleString('en-US'),
+                        age: ageStr,
+                      }),
+                }
+              }
               return {
                 result: 'success',
-                message: blockNumber
-                  ? i18n('Synced at block ${block}', {
-                      block: blockNumber.toLocaleString('en-US'),
-                    })
-                  : i18n('Execution is synced'),
+                message: i18n('Execution is synced'),
               }
             } catch {
+              syncConsecutiveErrors++
+              if (syncConsecutiveErrors < 2) {
+                return {
+                  result: 'loading',
+                  message: i18n('Execution RPC is busy; retrying…'),
+                }
+              }
               return {
                 result: 'failure',
                 message: i18n('Execution RPC is unavailable'),
@@ -525,12 +760,25 @@ export const main = sdk.setupMain(async ({ effects }) =>
               // Fall through if admin_nodeInfo is temporarily unavailable.
             }
 
+            const activeIp = matchingOutbound[0].address
+            const otherCount = peerInfo.enabledPublicIps.filter(
+              (ip) => ip !== activeIp,
+            ).length
             return {
               result: 'success',
-              message: i18n('Inbound and outbound ready on ${ip}:${port}', {
-                ip: matchingOutbound[0].address,
-                port: String(config.executionPort),
-              }),
+              message: otherCount
+                ? i18n(
+                    'Inbound and outbound ready on ${ip}:${port}; ${count} other public address(es) enabled',
+                    {
+                      ip: activeIp,
+                      port: String(config.executionPort),
+                      count: String(otherCount),
+                    },
+                  )
+                : i18n('Inbound and outbound ready on ${ip}:${port}', {
+                    ip: activeIp,
+                    port: String(config.executionPort),
+                  }),
             }
           },
         },
@@ -541,12 +789,14 @@ export const main = sdk.setupMain(async ({ effects }) =>
           display: i18n('Peers'),
           trigger: sdk.trigger.statusTrigger(30_000, {
             starting: 5_000,
+            loading: 10_000,
             failure: 10_000,
           }),
           fn: async () => {
             try {
               const peers = await rpc('admin_peers', [true], adminPort)
               if (!Array.isArray(peers)) throw new Error('Invalid peer list')
+              peersConsecutiveErrors = 0
               let inbound = 0
               let outbound = 0
               for (const peer of peers) {
@@ -556,20 +806,371 @@ export const main = sdk.setupMain(async ({ effects }) =>
                 if (network.inbound) inbound++
                 else outbound++
               }
-              const message = i18n(
-                'Inbound: ${inbound}, outbound: ${outbound}',
-                {
-                  inbound: String(inbound),
-                  outbound: String(outbound),
-                },
-              )
-              return inbound + outbound
-                ? { result: 'success', message }
-                : { result: 'loading', message }
+              const total = inbound + outbound
+              if (total === 0) {
+                return {
+                  result: 'loading',
+                  message: i18n('0 / ${max} peers — searching for peers', {
+                    max: String(config.executionPeers),
+                  }),
+                }
+              }
+              if (total < 5) {
+                return {
+                  result: 'success',
+                  message: i18n(
+                    '${total} / ${max} (inbound: ${inbound}, outbound: ${outbound} — low peer count)',
+                    {
+                      total: String(total),
+                      max: String(config.executionPeers),
+                      inbound: String(inbound),
+                      outbound: String(outbound),
+                    },
+                  ),
+                }
+              }
+              return {
+                result: 'success',
+                message: i18n(
+                  '${total} / ${max} (inbound: ${inbound}, outbound: ${outbound})',
+                  {
+                    total: String(total),
+                    max: String(config.executionPeers),
+                    inbound: String(inbound),
+                    outbound: String(outbound),
+                  },
+                ),
+              }
             } catch {
+              peersConsecutiveErrors++
+              if (peersConsecutiveErrors < 2) {
+                return {
+                  result: 'loading',
+                  message: i18n(
+                    'Peer counts temporarily unavailable; retrying…',
+                  ),
+                }
+              }
               return {
                 result: 'failure',
                 message: i18n('Peer counts are unavailable'),
+              }
+            }
+          },
+        },
+        requires: ['nethermind'],
+      })
+      .addHealthCheck('thermals', {
+        ready: {
+          display: i18n('Temperature'),
+          trigger: thermalTrigger(effects),
+          fn: async () => {
+            const [mode, reading, onlineCpus] = await Promise.all([
+              storeJson
+                .read((s) => s.thermalProtection)
+                .once()
+                .then((m) => m ?? 'auto'),
+              readThermalSensors(),
+              readOnlineCpus(),
+            ])
+
+            const assessment = thermalController.evaluate(
+              reading,
+              mode,
+              onlineCpus,
+            )
+
+            latestThrottleDiag = {
+              mode: assessment.mode,
+              level: assessment.level,
+              cpuList: assessment.plan.cpuList,
+              allowedCores: assessment.plan.allowedCores,
+              totalCores: assessment.plan.totalCores,
+              critical: assessment.critical,
+            }
+
+            if (assessment.needsApply) {
+              const res = await execution
+                .exec(buildThrottleShellCommand(assessment.plan), {
+                  user: 'root',
+                  timeout: 10_000,
+                })
+                .catch(() => null)
+              if (res && res.exitCode === 0) {
+                thermalController.markApplied(assessment.level)
+                if (assessment.levelChanged) {
+                  const tempDesc =
+                    formatTempSummary(reading) ?? 'no sensor reading'
+                  const ioDesc =
+                    assessment.plan.ioClass === 3
+                      ? 'ionice idle'
+                      : `ionice be:${assessment.plan.ioPriority ?? 4}`
+                  console.warn(
+                    `Nethermind thermal throttle level -> ${assessment.level} (${assessment.plan.allowedCores}/${assessment.plan.totalCores} cores [${assessment.plan.cpuList}], ${ioDesc}, mode=${mode}, ${tempDesc})`,
+                  )
+                  void logMonitor.persistDiagnostics(latestThrottleDiag, true)
+                }
+              }
+            }
+
+            const tempSummary = formatTempSummary(reading)
+            if (!tempSummary) {
+              if (mode === 'quiet') {
+                return {
+                  result: 'success',
+                  message: i18n(
+                    'Sensors unavailable • Low Heat mode active (${allowed}/${total} cores)',
+                    {
+                      allowed: String(assessment.plan.allowedCores),
+                      total: String(assessment.plan.totalCores),
+                    },
+                  ),
+                }
+              }
+              return {
+                result: 'disabled',
+                message: i18n(
+                  'Temperature sensors unavailable on this hardware',
+                ),
+              }
+            }
+
+            if (assessment.shouldNotifyCritical) {
+              const notifyMsg =
+                mode === 'off'
+                  ? i18n(
+                      'Server overheating (${temps}). Enable Automatic thermal protection in Settings or improve cooling.',
+                      { temps: tempSummary },
+                    )
+                  : i18n(
+                      'Server overheating (${temps}). Nethermind is heavily throttled (${allowed}/${total} cores, idle I/O). Check airflow and cooling.',
+                      {
+                        temps: tempSummary,
+                        allowed: String(assessment.plan.allowedCores),
+                        total: String(assessment.plan.totalCores),
+                      },
+                    )
+              void sdk.notification
+                .create(effects, {
+                  level: 'error',
+                  title: i18n('Server Overheating'),
+                  message: notifyMsg,
+                  data: [
+                    '## Server Overheating Detected',
+                    '',
+                    notifyMsg,
+                    '',
+                    '### Recommended steps',
+                    '- Ensure the server has clear airflow, unobstructed vents, and working fans.',
+                    '- Keep **Thermal protection** set to **Automatic** or **Low Heat / Quiet** in **Actions → Configuration → Settings**.',
+                    '- Consider temporarily stopping other heavy services until initial Ethereum sync completes.',
+                    '- Run **Actions → Maintenance → System & Log Summary** to inspect every hardware sensor.',
+                  ].join('\n'),
+                })
+                .catch(() => {})
+            }
+
+            if (assessment.critical) {
+              return {
+                result: 'failure',
+                message:
+                  mode === 'off'
+                    ? i18n(
+                        'Overheating! ${temps} — Enable Automatic thermal protection in Settings or check cooling',
+                        { temps: tempSummary },
+                      )
+                    : i18n(
+                        'Overheating! ${temps} — Heavy throttle (${allowed}/${total} cores, idle I/O); check airflow/cooling',
+                        {
+                          temps: tempSummary,
+                          allowed: String(assessment.plan.allowedCores),
+                          total: String(assessment.plan.totalCores),
+                        },
+                      ),
+              }
+            }
+
+            if (assessment.level === 2) {
+              return {
+                result: 'loading',
+                message: i18n(
+                  '${temps} — Heavy thermal throttle (${allowed}/${total} cores, idle I/O) to cool down',
+                  {
+                    temps: tempSummary,
+                    allowed: String(assessment.plan.allowedCores),
+                    total: String(assessment.plan.totalCores),
+                  },
+                ),
+              }
+            }
+
+            if (assessment.level === 1 && mode === 'auto') {
+              return {
+                result: 'loading',
+                message: i18n(
+                  '${temps} — Auto-throttled (${allowed}/${total} cores, low priority) to cool down',
+                  {
+                    temps: tempSummary,
+                    allowed: String(assessment.plan.allowedCores),
+                    total: String(assessment.plan.totalCores),
+                  },
+                ),
+              }
+            }
+
+            if (assessment.warmWarning) {
+              return {
+                result: 'loading',
+                message: i18n(
+                  '${temps} — Running hot (auto-throttling disabled in Settings)',
+                  { temps: tempSummary },
+                ),
+              }
+            }
+
+            if (mode === 'quiet') {
+              return {
+                result: 'success',
+                message: i18n(
+                  '${temps} • Low Heat mode (${allowed}/${total} cores)',
+                  {
+                    temps: tempSummary,
+                    allowed: String(assessment.plan.allowedCores),
+                    total: String(assessment.plan.totalCores),
+                  },
+                ),
+              }
+            }
+
+            return {
+              result: 'success',
+              message: tempSummary,
+            }
+          },
+        },
+        requires: ['nethermind'],
+      })
+      .addHealthCheck('resources', {
+        ready: {
+          display: i18n('System Resources'),
+          trigger: sdk.trigger.statusTrigger(20_000, {
+            starting: 5_000,
+            loading: 10_000,
+            failure: 10_000,
+          }),
+          fn: async () => {
+            try {
+              const snap = await resourceSampler.sample()
+              const cpuPart =
+                snap.cpuUsedPct !== null
+                  ? `CPU ${Math.round(snap.cpuUsedPct)}% (load ${snap.load1m.toFixed(1)}/${snap.cpuCount})`
+                  : `Load ${snap.load1m.toFixed(1)}/${snap.cpuCount}`
+
+              let ramPart = ''
+              if (snap.memUsedPct !== null && snap.memAvailableBytes !== null) {
+                const freeStr = formatStorageSize(snap.memAvailableBytes)
+                const rssStr = snap.nethermindRssBytes
+                  ? `; Nethermind ${formatStorageSize(snap.nethermindRssBytes)}`
+                  : ''
+                ramPart = `RAM ${Math.round(snap.memUsedPct)}% (${freeStr} free${rssStr})`
+              }
+
+              const summary = ramPart ? `${cpuPart} • ${ramPart}` : cpuPart
+
+              const criticalMem =
+                (snap.memUsedPct !== null &&
+                  snap.memAvailableBytes !== null &&
+                  snap.memUsedPct >= RESOURCE_THRESHOLDS.criticalMemUsedPct &&
+                  snap.memAvailableBytes <
+                    RESOURCE_THRESHOLDS.criticalMemAvailableBytes) ||
+                (snap.memPsi !== null &&
+                  snap.memPsi.fullAvg60 >=
+                    RESOURCE_THRESHOLDS.criticalMemPsiFullAvg60)
+
+              if (criticalMem) {
+                const now = Date.now()
+                const msg = i18n(
+                  'Critically low RAM: ${summary}. Stop other heavy services or lower peer limit in Settings.',
+                  { summary },
+                )
+                if (now - lastMemCriticalNotifyAt >= 2 * 60 * 60_000) {
+                  lastMemCriticalNotifyAt = now
+                  void sdk.notification
+                    .create(effects, {
+                      level: 'warning',
+                      title: i18n('Critically Low Server Memory'),
+                      message: msg,
+                      data: [
+                        '## Critically Low Server Memory',
+                        '',
+                        msg,
+                        '',
+                        '### Recommended steps',
+                        '- Stop other memory-heavy services temporarily while Nethermind finishes syncing.',
+                        '- Lower **Maximum execution peers** in **Actions → Configuration → Settings**.',
+                        '- Run **Actions → Maintenance → System & Log Summary** to inspect memory usage and PSI pressure.',
+                      ].join('\n'),
+                    })
+                    .catch(() => {})
+                }
+                return { result: 'failure', message: msg }
+              }
+
+              const highMem =
+                (snap.memUsedPct !== null &&
+                  snap.memUsedPct >= RESOURCE_THRESHOLDS.highMemUsedPct) ||
+                (snap.memAvailableBytes !== null &&
+                  snap.memAvailableBytes <
+                    RESOURCE_THRESHOLDS.lowMemAvailableBytes) ||
+                (snap.memPsi !== null &&
+                  snap.memPsi.someAvg60 >=
+                    RESOURCE_THRESHOLDS.highMemPsiSomeAvg60)
+
+              if (highMem) {
+                return {
+                  result: 'loading',
+                  message: i18n('High memory usage: ${summary}', { summary }),
+                }
+              }
+
+              const highIo =
+                (snap.cpuIowaitPct !== null &&
+                  snap.cpuIowaitPct >= RESOURCE_THRESHOLDS.highIowaitPct) ||
+                (snap.ioPsi !== null &&
+                  snap.ioPsi.fullAvg60 >= RESOURCE_THRESHOLDS.highIoPsiAvg60)
+
+              if (highIo) {
+                const ioDetail =
+                  snap.cpuIowaitPct !== null
+                    ? `${Math.round(snap.cpuIowaitPct)}% I/O wait`
+                    : `${Math.round(snap.ioPsi?.fullAvg60 ?? 0)}% I/O stall`
+                return {
+                  result: 'loading',
+                  message: i18n('High disk load (${io}): ${summary}', {
+                    io: ioDetail,
+                    summary,
+                  }),
+                }
+              }
+
+              const maxedCpu =
+                snap.sustainedHighCpu || snap.load1m > snap.cpuCount * 1.25
+
+              if (maxedCpu) {
+                return {
+                  result: 'loading',
+                  message: i18n('High CPU load: ${summary}', { summary }),
+                }
+              }
+
+              return {
+                result: 'success',
+                message: summary,
+              }
+            } catch {
+              return {
+                result: 'loading',
+                message: i18n('Reading system resources'),
               }
             }
           },
@@ -583,8 +1184,15 @@ export const main = sdk.setupMain(async ({ effects }) =>
             starting: 5_000,
             failure: 10_000,
           }),
-          fn: () => {
+          fn: async () => {
             const { topIssue, minorWarnings15m } = logMonitor.snapshot()
+            const statusKey = topIssue
+              ? `${topIssue.severity}:${topIssue.kind}`
+              : 'clean'
+            const changed = statusKey !== lastLogStatus
+            lastLogStatus = statusKey
+            await logMonitor.persistDiagnostics(latestThrottleDiag, changed)
+
             if (!topIssue) {
               return {
                 result: 'success',
@@ -615,40 +1223,106 @@ export const main = sdk.setupMain(async ({ effects }) =>
           display: i18n('Disk Space'),
           trigger: sdk.trigger.statusTrigger(300_000, {
             starting: 10_000,
+            loading: 15_000,
             failure: 60_000,
           }),
           fn: async () => {
             try {
-              const res = await execution.exec(['df', '-PB1', '/chain'])
-              if (res.exitCode !== 0 || typeof res.stdout !== 'string')
-                throw new Error('df failed')
-              const usage = parseDfBytes(res.stdout)
-              if (!usage) throw new Error('Unable to parse df output')
+              let usage: { total: number; available: number } | null = null
+              if (config.storage === LOCAL_STORAGE_ID) {
+                usage = await localDiskUsage()
+              } else {
+                const res = await execution.exec(['df', '-PB1', '/chain'], {
+                  timeout: 15_000,
+                })
+                if (res.exitCode !== 0 || typeof res.stdout !== 'string')
+                  throw new Error('df failed')
+                usage = parseDfBytes(res.stdout)
+              }
+              if (!usage) throw new Error('Unable to read disk usage')
+              lastDiskUsage = usage
               const free = formatStorageSize(usage.available)
               const total = formatStorageSize(usage.total)
-              if (usage.available < DISK_CRITICAL_FREE_BYTES) {
-                return {
-                  result: 'failure',
-                  message: i18n(
-                    'Critically low disk space: ${free} free of ${total}. Free space or switch to a larger volume.',
-                    { free, total },
+              const usedPct = String(
+                Math.min(
+                  100,
+                  Math.max(
+                    0,
+                    Math.round(
+                      ((usage.total - usage.available) / usage.total) * 100,
+                    ),
                   ),
+                ),
+              )
+              const now = Date.now()
+              if (usage.available < DISK_CRITICAL_FREE_BYTES) {
+                const msg = i18n(
+                  'Critically low disk space: ${free} free of ${total} (${usedPct}% used). Free space or switch to a larger volume.',
+                  { free, total, usedPct },
+                )
+                if (now - lastDiskCriticalNotifyAt >= 6 * 60 * 60_000) {
+                  lastDiskCriticalNotifyAt = now
+                  void sdk.notification
+                    .create(effects, {
+                      level: 'error',
+                      title: i18n('Nethermind Disk Space Critical'),
+                      message: msg,
+                    })
+                    .catch(() => {})
                 }
+                return { result: 'failure', message: msg }
               }
               if (usage.available < DISK_PRUNING_FREE_BYTES) {
-                return {
-                  result: 'success',
-                  message: i18n(
-                    '${free} free of ${total} (low — state pruning needs at least 250 GiB free)',
-                    { free, total },
-                  ),
+                const msg = i18n(
+                  '${free} free of ${total} (${usedPct}% used — low; state pruning needs at least 250 GiB free)',
+                  { free, total, usedPct },
+                )
+                if (now - lastDiskLowNotifyAt >= 24 * 60 * 60_000) {
+                  lastDiskLowNotifyAt = now
+                  void sdk.notification
+                    .create(effects, {
+                      level: 'warning',
+                      title: i18n('Nethermind Disk Space Low'),
+                      message: msg,
+                    })
+                    .catch(() => {})
                 }
+                return { result: 'success', message: msg }
               }
               return {
                 result: 'success',
-                message: i18n('${free} free of ${total}', { free, total }),
+                message: i18n('${free} free of ${total} (${usedPct}% used)', {
+                  free,
+                  total,
+                  usedPct,
+                }),
               }
             } catch {
+              if (lastDiskUsage) {
+                const free = formatStorageSize(lastDiskUsage.available)
+                const total = formatStorageSize(lastDiskUsage.total)
+                const usedPct = String(
+                  Math.min(
+                    100,
+                    Math.max(
+                      0,
+                      Math.round(
+                        ((lastDiskUsage.total - lastDiskUsage.available) /
+                          lastDiskUsage.total) *
+                          100,
+                      ),
+                    ),
+                  ),
+                )
+                return {
+                  result: 'success',
+                  message: i18n('${free} free of ${total} (${usedPct}% used)', {
+                    free,
+                    total,
+                    usedPct,
+                  }),
+                }
+              }
               return {
                 result: 'loading',
                 message: i18n('Checking disk space'),
