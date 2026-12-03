@@ -105,7 +105,7 @@ function logIssueSteps(kind: LogIssue['kind']): string[] {
     case 'oom':
       return [
         'Check the System Resources health check for available RAM.',
-        'Switch to Minimal RAM or Shared Server in Actions → Configuration → Settings.',
+        'Switch to Shared Server in Actions → Configuration → Settings.',
         'Lower Maximum execution peers in Actions → Configuration → Settings.',
         'Stop other memory-heavy services while Nethermind is syncing.',
       ]
@@ -1210,19 +1210,19 @@ export const main = sdk.setupMain(async ({ effects }) =>
                 }
               }
 
-              const highIo =
-                (snap.cpuIowaitPct !== null &&
-                  snap.cpuIowaitPct >= RESOURCE_THRESHOLDS.highIowaitPct) ||
-                (snap.ioPsi !== null &&
-                  snap.ioPsi.fullAvg60 >= RESOURCE_THRESHOLDS.highIoPsiAvg60)
+              const highIowait =
+                snap.cpuIowaitPct !== null &&
+                snap.cpuIowaitPct >= RESOURCE_THRESHOLDS.highIowaitPct
+              const highIoPsi =
+                snap.ioPsi !== null &&
+                snap.ioPsi.fullAvg60 >= RESOURCE_THRESHOLDS.highIoPsiAvg60
 
-              if (highIo) {
-                const ioDetail =
-                  snap.cpuIowaitPct !== null
-                    ? `${Math.round(snap.cpuIowaitPct)}% I/O wait`
-                    : `${Math.round(snap.ioPsi?.fullAvg60 ?? 0)}% I/O stall`
+              if (highIowait || highIoPsi) {
+                const ioDetail = highIowait
+                  ? `${Math.round(snap.cpuIowaitPct!)}% I/O wait`
+                  : `${Math.round(snap.ioPsi!.fullAvg60)}% I/O stall`
                 return {
-                  result: 'loading',
+                  result: 'success',
                   message: i18n('High disk load (${io}): ${summary}', {
                     io: ioDetail,
                     summary,
@@ -1235,7 +1235,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
 
               if (maxedCpu) {
                 return {
-                  result: 'loading',
+                  result: 'success',
                   message: i18n('High CPU load: ${summary}', { summary }),
                 }
               }

@@ -28,18 +28,18 @@ function buildResourceWarning(): string {
 
   if (isLowRam()) {
     return i18n(
-      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) requires 32 GB RAM minimum (64 GB preferred) and a 2 TB+ SSD. Running below 32 GB RAM risks OOM crashes — use Minimal RAM, keep peers low, and stop all other heavy services.',
+      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) requires 32 GB RAM minimum (64 GB preferred) and a 2 TB+ SSD. Running below 32 GB RAM risks OOM crashes — use Shared Server, keep peers low, and stop all other heavy services.',
       { total },
     )
   }
   if (isPreferredRam()) {
     return i18n(
-      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~13–16 GiB combined in Shared Server mode or ~20–24+ GiB in Dedicated Node mode, and requires a fast 2 TB+ SSD.',
+      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~12–16 GiB combined in Shared Server mode or ~20–24+ GiB in Dedicated Node mode, and requires a fast 2 TB+ SSD.',
       { total },
     )
   }
   return i18n(
-    'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~13–16 GiB combined in Shared Server mode (32 GB is the practical minimum; 64 GB preferred if running Bitcoin, Mempool, and other heavy services) and requires a fast 2 TB+ SSD. Choose Shared Server or Minimal RAM if you run other services alongside Ethereum; choose Dedicated Node only if Ethereum is your server’s primary workload.',
+    'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~12–16 GiB combined in Shared Server mode (32 GB is the practical minimum; 64 GB preferred if running Bitcoin, Mempool, and other heavy services) and requires a fast 2 TB+ SSD. Choose Shared Server if you run other services alongside Ethereum; choose Dedicated Node only if Ethereum is your server’s primary workload.',
     { total },
   )
 }
@@ -84,33 +84,22 @@ const inputSpec = InputSpec.of({
 
   memoryProfile: Value.dynamicSelect(async () => {
     const highRam = isHighRam()
-    const lowRam = isLowRam()
+    const preferredRam = isPreferredRam()
     const values: Record<string, string> = {
       [unset]: i18n('Choose memory profile'),
-      shared: lowRam
-        ? i18n(
-            'Shared Server — ~8–11 GiB Nethermind (~13–16 GiB with consensus)',
-          )
-        : i18n(
-            'Shared Server — ~8–11 GiB Nethermind (~13–16 GiB with consensus) (Recommended)',
-          ),
-      'low-ram': lowRam
-        ? i18n(
-            'Minimal RAM — ~6.5–8.5 GiB Nethermind (~11.5–13.5 GiB with consensus) (Recommended)',
-          )
-        : i18n(
-            'Minimal RAM — ~6.5–8.5 GiB Nethermind (~11.5–13.5 GiB with consensus) — crowded 32 GB servers',
-          ),
+      shared: preferredRam
+        ? i18n('Shared Server (~12–16 GiB)')
+        : i18n('Shared Server (~12–16 GiB, Recommended)'),
     }
     if (highRam) {
-      values.dedicated = i18n(
-        'Dedicated Ethereum Node — ~15–18+ GiB Nethermind (~20–24+ GiB with consensus) — dedicated 32 GB / 64 GB+ server',
-      )
+      values.dedicated = preferredRam
+        ? i18n('Dedicated Node (~20–24+ GiB, Recommended)')
+        : i18n('Dedicated Node (~20–24+ GiB)')
     }
     return {
       name: i18n('Memory profile'),
       description: i18n(
-        'Sets how much RAM Nethermind uses for caches and block processing. Always budget an extra ~4–5 GiB for your consensus client (such as Nimbus). Choose Shared Server to leave room for Bitcoin, Mempool, and other services; Minimal RAM if your 32 GB server is tightly packed; Dedicated Node for maximum sync and RPC speed on a 64 GB+ or Ethereum-focused server.',
+        'Estimated total RAM for Ethereum (Nethermind + consensus). Choose Shared Server to leave room for other services on a 32 GB box, or Dedicated Node for maximum sync and RPC speed on a dedicated 32 GB or 64 GB+ server.',
       ),
       warning: highRam
         ? null
@@ -202,7 +191,8 @@ export const configure = sdk.Action.withInput(
     if (!store) return undefined
     const maxPeers = isLowRam() ? 50 : 200
     const profile =
-      store.memoryProfile === 'dedicated' && !isHighRam()
+      store.memoryProfile === 'low-ram' ||
+      (store.memoryProfile === 'dedicated' && !isHighRam())
         ? 'shared'
         : (store.memoryProfile ?? unset)
     return {
@@ -224,7 +214,7 @@ export const configure = sdk.Action.withInput(
     if (input.memoryProfile === 'dedicated' && !isHighRam())
       throw new Error(
         i18n(
-          'Dedicated Ethereum Node requires at least 32 GB of RAM. Choose Shared Server or Minimal RAM instead.',
+          'Dedicated Node requires at least 32 GB of RAM. Choose Shared Server instead.',
         ),
       )
 

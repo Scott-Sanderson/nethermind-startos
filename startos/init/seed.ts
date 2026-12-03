@@ -14,10 +14,13 @@ export const seed = sdk.setupOnInit(async (effects) => {
   const secret = stored?.jwtSecret || randomBytes(32).toString('hex')
   if (!stored?.jwtSecret) updates.jwtSecret = secret
   // Seamless upgrade for already-configured installs: default to the safe
-  // Shared Server memory profile without interrupting a running node. Fresh
-  // installs leave memoryProfile null so the critical Settings task requires
-  // the user to review the resource warning and choose both storage & memory.
-  if (stored?.storage && !stored.memoryProfile) {
+  // Shared Server memory profile (and migrate legacy 'low-ram' to 'shared')
+  // without interrupting a running node. Fresh installs leave memoryProfile
+  // null so the critical Settings task requires choosing both storage & memory.
+  if (
+    (stored?.storage && !stored.memoryProfile) ||
+    stored?.memoryProfile === 'low-ram'
+  ) {
     updates.memoryProfile = 'shared'
   }
   if (Object.keys(updates).length > 0) {

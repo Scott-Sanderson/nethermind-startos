@@ -53,7 +53,7 @@ export function asObject(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-export type MemoryProfile = 'shared' | 'low-ram' | 'dedicated'
+export type MemoryProfile = 'shared' | 'dedicated'
 
 export type MemoryBudget = {
   profile: MemoryProfile
@@ -95,46 +95,20 @@ export function isPreferredRam(): boolean {
  * execution/TxPool/GC-decommit knobs, and `.NET 11` GC (`DOTNET_gcServer`,
  * `DOTNET_GCDynamicAdaptationMode` / DATAS, `DOTNET_GCHeapHardLimit` in hex,
  * `DOTNET_GCConserveMemory`, `MALLOC_ARENA_MAX`) limits for the chosen memory
- * profile.
+ * profile (`shared` or `dedicated`).
  *
  * Nethermind's runtimeconfig disables DATAS (`DynamicAdaptationMode=0`) and
- * enables Server GC across every core. Enabling DATAS (or Workstation GC in
- * `low-ram`), pairing it with periodic LOH compaction/decommit, and keeping
- * `DOTNET_GCHeapHardLimit` as a safety ceiling rather than a tight chokepoint
- * keeps RSS bounded without triggering `System.OutOfMemoryException` crashes.
+ * enables Server GC across every core. Enabling DATAS, pairing it with
+ * periodic LOH compaction/decommit, and keeping `DOTNET_GCHeapHardLimit` as a
+ * safety ceiling rather than a tight chokepoint keeps RSS bounded without
+ * triggering `System.OutOfMemoryException` crashes.
  */
 export function computeMemoryBudget(
-  profile: MemoryProfile = 'shared',
+  profile: MemoryProfile | 'low-ram' = 'shared',
 ): MemoryBudget {
   const containerRamBytes = totalmem()
   const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
-
-  if (profile === 'low-ram') {
-    const dotnetGcHardLimitBytes = roundMiB(3.5 * GiB)
-    return {
-      profile,
-      containerRamBytes,
-      dbSharedBlockCacheBytes: 256 * MiB,
-      dbStateRowCacheBytes: 64 * MiB,
-      pruningCacheMb: 384,
-      pruningDirtyCacheMb: 256,
-      flatBlockCacheBytes: 256 * MiB,
-      flatCompressedNodeBufferBytes: 128 * MiB,
-      flatArenaPageCacheBytes: 512 * MiB,
-      flatMaxInMemorySnapshotBytes: 256 * MiB,
-      blocksPreWarming: 'Block',
-      mergeCollectionsPerDecommit: 10,
-      txPoolSize: 1024,
-      txPoolBlobCacheSize: 64,
-      dotnetGcServer: '0',
-      dotnetGcDynamicAdaptationMode: '1',
-      dotnetGcHardLimitBytes,
-      dotnetGcHardLimitHex: toHex(dotnetGcHardLimitBytes),
-      dotnetGcConserveMemory: '7',
-      mallocArenaMax: '2',
-    }
-  }
 
   if (profile === 'dedicated') {
     const preferred = containerRamBytes >= PREFERRED_RAM_BYTES

@@ -11,10 +11,9 @@ Running an Ethereum Mainnet node (Nethermind plus a consensus client such as **N
 
 - **Minimum hardware**: **32 GB RAM** and a fast **2 TB+ SSD** (16 GB devices are excluded because Ethereum execution + consensus + StartOS overhead leaves zero headroom on a no-swap server).
 - **Preferred hardware**: **64 GB+ RAM** if you run Ethereum alongside Bitcoin, Electrs/Fulcrum, Mempool, and other heavy StartOS services.
-- **Memory profiles**:
-  - **Shared Server (Recommended on 32 GB+)**: ~8–11 GiB for Nethermind (~13–16 GiB combined with Nimbus) — balanced to leave room for other StartOS services.
-  - **Minimal RAM**: ~6.5–8.5 GiB for Nethermind (~11.5–13.5 GiB combined with Nimbus) — for crowded 32 GB servers running several other services.
-  - **Dedicated Ethereum Node**: ~15–18+ GiB for Nethermind (~20–24+ GiB combined with Nimbus) — for 64 GB+ servers or dedicated 32 GB Ethereum-only nodes.
+- **Memory profiles** (estimated total RAM including consensus client):
+  - **Shared Server (~12–16 GiB)**: balanced for 32 GB+ servers running Bitcoin, Electrs/Fulcrum, Mempool, or other services alongside Ethereum (recommended on 32 GB servers).
+  - **Dedicated Node (~20–24+ GiB)**: larger caches for maximum sync and RPC speed on a dedicated 32 GB server or a 64 GB+ server (recommended on 64 GB+ servers).
 
 ## Getting set up
 
