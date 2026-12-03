@@ -1,60 +1,50 @@
 # Nethermind
 
+Nethermind needs a separate Ethereum consensus client, such as **Nimbus**, to follow the chain. Plan for 32 GB of RAM as the minimum (64 GB if you also run Bitcoin, Mempool or other heavy services) and a fast SSD of 2 TB or more.
+
 ## Documentation
 
-- [Nethermind documentation](https://docs.nethermind.io/) — upstream configuration, pruning, sync, and operations reference
-- [ETH Docker documentation](https://ethdocker.com/) — Ethereum node operations and history retention guidance
+- [Nethermind documentation](https://docs.nethermind.io/) — the upstream configuration, sync, pruning and JSON-RPC reference
 
-## Hardware & memory expectations
+## What you get on StartOS
 
-Running an Ethereum Mainnet node (Nethermind plus a consensus client such as **Nimbus**) is one of the heaviest workloads you can run on StartOS, and StartOS servers typically run without swap — if total server RAM runs out, Linux will forcefully stop a service (OOM kill), which can interrupt sync.
-
-- **Minimum hardware**: **32 GB RAM** and a fast **2 TB+ SSD** (16 GB devices are excluded because Ethereum execution + consensus + StartOS overhead leaves zero headroom on a no-swap server).
-- **Preferred hardware**: **64 GB+ RAM** if you run Ethereum alongside Bitcoin, Electrs/Fulcrum, Mempool, and other heavy StartOS services.
-- **Memory profiles** (estimated total RAM including consensus client):
-  - **Shared Server (~12–16 GiB)**: balanced for 32 GB+ servers running Bitcoin, Electrs/Fulcrum, Mempool, or other services alongside Ethereum (recommended on 32 GB servers).
-  - **Dedicated Node (~20–24+ GiB)**: larger caches for maximum sync and RPC speed on a dedicated 32 GB server or a 64 GB+ server (recommended on 64 GB+ servers).
+- **Wallet RPC** — a private Ethereum JSON-RPC endpoint for your own wallets and apps.
+- **Peer Network** — the peer-to-peer port Nethermind uses to talk to the Ethereum network.
+- A private Engine API that a consensus client on this server, such as Nimbus, connects to automatically.
+- Blockchain storage on the StartOS data drive or on a shared volume you grant it.
+- **Connected Peers** and **Ethereum Pulse**, two dashboards that read only from your own node.
 
 ## Getting set up
 
-1. Open **Actions → Configuration → Settings** (a required setup task before first start). Review the RAM warning, choose where to store the blockchain (either the StartOS data drive or a granted read/write shared volume — Mainnet rolling expiry needs at least 750 GiB free, **2 TB+ SSD recommended** for chain growth and consensus), and choose your **Memory profile**. Changing storage later does not move existing data.
-2. Choose your history retention policy, peer port, maximum peer count, and **Thermal protection** mode. **Rolling expiry** is the default and keeps roughly five months of blocks and receipts. **Post-Merge** (1.3 TiB+) and **Full** (1.8 TiB+) require substantially more space, and recovering expired history later may require a fresh sync.
-3. Install and start a compatible Ethereum consensus client (such as **Nimbus**). Nethermind cannot sync on its own without a consensus client driving it.
-4. Start Nethermind and monitor **Execution Sync**, **Peer Network**, **Peers**, **Temperature**, **System Resources**, **Log Health**, and **Disk Space**. Wait until both Nethermind and your consensus client report synced before relying on balances or sending transactions. Avoid restarting Nethermind while initial Snap Sync is in progress — while Nethermind 2.3+ can resume the Snap Sync range phase, restarting during trie healing still forces a restart from scratch.
+1. Run **Settings** when StartOS asks for it. Choose where to store the blockchain — the StartOS data drive or a shared volume you have granted Nethermind read/write access to — and check the **Memory profile**, which is preselected for your server's RAM:
+   - **Shared Server** (~12–16 GiB for Nethermind plus its consensus client) leaves room for other services. It is recommended on a 32 GB server.
+   - **Dedicated Node** (~20–24 GiB or more) uses larger caches for faster sync and RPC. It is recommended on a 64 GB server, and is hidden when the server has too little RAM for it.
+2. In the same form, pick how much history to keep. **Rolling expiry** (the default) keeps about five months of blocks and receipts and needs at least 750 GiB. **Post-Merge history** needs 1.3 TiB or more and **Full block history** 1.8 TiB or more. Changing storage later starts a new sync on the new location; switching to more history may too.
+3. Install and start a consensus client such as **Nimbus**. Nethermind cannot sync without one.
+4. Start Nethermind and watch **Execution Sync** on the **Dashboard**. Avoid restarting Nethermind during it: some stages start over after a restart.
+5. Wait until both Nethermind and your consensus client report synced before relying on balances or sending transactions.
 
-## Temperature, thermal throttling, and system resources
+## Using Nethermind
 
-Initial Ethereum syncing is CPU- and disk-intensive and can heat up compact servers. Nethermind monitors your hardware's CPU and NVMe temperatures alongside overall CPU, memory, and disk load:
+### Connect a wallet
 
-- **Automatic (Recommended)**: automatically throttles Nethermind's CPU cores and disk I/O priority if your CPU (≥ 80°C) or NVMe drive (≥ 68°C) runs hot, stepping down further if temperatures climb higher and restoring full speed once the server cools down. Throttling happens live without restarting Nethermind or interrupting Snap Sync.
-- **Low Heat / Quiet**: proactively limits Nethermind to half your CPU cores and reduced I/O priority at all times to keep fan noise and heat low, while still engaging heavier throttling if temperatures rise.
-- **Monitoring Only**: displays temperatures and sends overheating alerts without throttling Nethermind.
+Copy the **Wallet RPC** address into your wallet as a custom Ethereum Mainnet network (chain ID **1**, currency **ETH**). Your wallet signs transactions on your device; never enter a recovery phrase anywhere on the server. Wallet RPC has no password, so share it only with wallets and apps you trust and do not make it publicly reachable. A wallet using the HTTPS address must trust your server's root certificate.
 
-Changing **Thermal protection** on its own in **Settings** applies immediately without restarting Nethermind. If you see persistent overheating warnings or critically low RAM, ensure your server has clear airflow, lower **Maximum execution peers** in **Settings**, or temporarily stop other heavy services during initial sync. You can run **Actions → Maintenance → System & Log Summary** at any time for a copyable snapshot of sensors, resource pressure, and recent log health.
+### Peer connections
 
-## Peer connections and StartTunnel
+Nethermind finds outbound peers on its own. To also accept inbound peers, which helps the network, enable a public IP on **Peer Network** and forward its TCP and UDP port on your router if you use your home connection. If the port you choose clashes with another node on your network, change **Execution peer port** in **Settings**.
 
-Choose an execution peer port that does not conflict with other nodes on your network. Enable **Execution Peers** on the gateway you want to use (either your local network's public IP or a StartTunnel gateway) and forward that TCP and UDP port if using your home router.
+If you publish **Peer Network** through a tunnel such as StartTunnel to keep your home IP private, send Nethermind's outbound traffic through that tunnel too; otherwise the Ethereum peers Nethermind connects to will see your home IP. If you use a tunnel only because your router cannot forward ports, there is nothing to change.
 
-If you publish **Execution Peers** through a tunnel such as StartTunnel to keep your home IP private, send Nethermind's outbound traffic through that same tunnel as well — otherwise Ethereum peers will still see your home IP when Nethermind initiates outbound connections. If you are using a tunnel only to bypass a router that cannot forward ports, no privacy constraint requires matching them, though keeping inbound and outbound on the same gateway gives Nethermind an accurate advertised IP.
+To move peer traffic between gateways, enable the public IP on the new gateway for **Peer Network**, disable the old one, and switch Nethermind's outbound traffic to the same gateway. Nethermind keeps running while you do this. When both match, **Peer Network** tells you whether Nethermind is still advertising the old address; if so, restart it once.
 
-To switch between StartTunnel and your local public IP (for example, if a VPS bandwidth cap is reached):
+### Explorer
 
-1. Disable the old public IP on **Execution Peers** and enable the new one.
-2. Switch Nethermind's outbound gateway to match the new gateway.
-3. Nethermind will not restart while you make these changes. Once both match, the **Peer Network** health check will tell you if Nethermind is still advertising the previous IP — restart Nethermind once to apply the new gateway.
+- **Connected Peers** shows the clients your peers run, how many connect inbound and outbound, a table of every peer, and your node's enode address for peering with it directly.
+- **Ethereum Pulse** shows the chain head and finality, current gas and blob fees with recent trends, ETH burned, recent block builders, your local mempool, and how many blocks and transactions your node has validated since it last started.
 
-## Connect a wallet
+Both need Nethermind to be running and read only from your own node.
 
-After both Nethermind and your consensus client are synced, copy the private **Wallet RPC** address into your wallet's Ethereum Mainnet network settings (chain ID **1**, currency **ETH**). Your wallet signs transactions locally; never enter your recovery phrase anywhere on the server. Wallet RPC has no application password, so keep it on trusted private addresses only and do not expose it to the public internet. HTTPS clients must trust your StartOS root certificate.
+### Disk space
 
-## Exploring your node and the Ethereum network
-
-Under **Actions → Explorer**, two on-demand dashboards let you inspect what your node is seeing without relying on third-party block explorers:
-
-- **Connected Peers**: shows which countries your peers are in (with flag emojis via an on-demand GeoIP lookup), residential/ISP vs. datacenter breakdown, a client-diversity bar chart, a Community Helper badge when you contribute more inbound peer slots than outbound, a detailed per-peer table, and your copyable enode URI.
-- **Ethereum Pulse**: reads directly from your own node to show chain head and finality status, live gas and blob fees with 20-block trend sparklines, EIP-1559 ETH burn, recent TPS and block builders, local mempool depth, a table of the latest 16 blocks, and your node's session validation scorecard (blocks, transactions, gas, blobs, and execution speed).
-
-## Backups
-
-Backups save your Nethermind settings and authentication key, while excluding the reconstructible chain database. Shared volumes are backed up separately; after restoring a shared volume, re-grant read/write access and select its new identity in **Settings**.
+**Disk Space** warns when less than 250 GiB is free, which Nethermind needs to prune old state, and fails below 50 GiB, when you also get a notification. Free space on the drive or move to a larger volume before it runs out.

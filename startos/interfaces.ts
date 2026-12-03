@@ -11,8 +11,6 @@ import {
 } from './utils'
 
 export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
-  // Watch only executionPort so changing storage, history, or peer limits
-  // does not re-run interface setup.
   const executionPort =
     (await storeJson
       .read(
@@ -59,7 +57,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
   })
   const execution = sdk.createInterface(effects, {
     id: PEER_HOST_ID,
-    name: i18n('Execution Peers'),
+    name: i18n('Peer Network'),
     description: i18n('Execution peer TCP and discovery UDP.'),
     type: 'p2p',
     masked: false,

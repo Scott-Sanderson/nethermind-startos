@@ -2,18 +2,20 @@ import { sdk } from '../sdk'
 import { i18n } from '../i18n'
 import { storeJson } from '../fileModels/store.json'
 import {
-  WALLET_RPC_PORT,
+  DEFAULT_P2P_PORT,
+  adminRpcPort,
   asObject,
   formatAgeShort,
   formatDuration,
+  pad,
+  parseHexBigInt,
+  parseHexNumber,
+  rpc,
 } from '../utils'
 import {
   decodeBuilder,
   formatEth,
   formatGwei,
-  localRpc,
-  parseHexBigInt,
-  parseHexNumber,
   readSessionStats,
   renderSparkline,
 } from '../explorer'
@@ -25,7 +27,6 @@ type BlockSummary = {
   gasUsed: bigint
   gasLimit: bigint
   baseFeePerGas: bigint
-  blobGasUsed: bigint
   blobs: number
   burnedWei: bigint
   builder: string
@@ -33,12 +34,6 @@ type BlockSummary = {
 
 const BLOB_GAS_PER_BLOB = 131_072n
 const RECENT_BLOCK_COUNT = 16
-
-function pad(text: string, width: number): string {
-  return text.length >= width
-    ? text.slice(0, width)
-    : text + ' '.repeat(width - text.length)
-}
 
 function parseBlock(raw: unknown): BlockSummary | null {
   const obj = asObject(raw)
@@ -56,22 +51,23 @@ function parseBlock(raw: unknown): BlockSummary | null {
     gasLimit === null
   )
     return null
-  const txCount = Array.isArray(obj.transactions) ? obj.transactions.length : 0
-  const blobs = Number(blobGasUsed / BLOB_GAS_PER_BLOB)
-  const burnedWei = gasUsed * baseFeePerGas
   return {
     number,
     timestamp,
-    txCount,
+    txCount: Array.isArray(obj.transactions) ? obj.transactions.length : 0,
     gasUsed,
     gasLimit,
     baseFeePerGas,
-    blobGasUsed,
-    blobs,
-    burnedWei,
+    blobs: Number(blobGasUsed / BLOB_GAS_PER_BLOB),
+    burnedWei: gasUsed * baseFeePerGas,
     builder: decodeBuilder(obj.extraData),
   }
 }
+
+const fullness = (b: BlockSummary) =>
+  b.gasLimit > 0n ? Number(b.gasUsed) / Number(b.gasLimit) : 0
+
+const num = (n: number) => n.toLocaleString('en-US')
 
 export const ethereumPulse = sdk.Action.withoutInput(
   'ethereum-pulse',
@@ -87,69 +83,47 @@ export const ethereumPulse = sdk.Action.withoutInput(
   }),
   async () => {
     const store = await storeJson.read().once()
-    const executionPort = store?.executionPort ?? 30303
-    const adminPort = executionPort === 8546 ? 8547 : 8546
+    const adminPort = adminRpcPort(store?.executionPort ?? DEFAULT_P2P_PORT)
+    const optional = (method: string, params: unknown[] = [], port?: number) =>
+      rpc(method, params, port).catch(() => null)
 
-    let syncing: unknown
-    let latestRaw: unknown
-    let safeRaw: unknown
-    let finalizedRaw: unknown
-    let feeHistoryRaw: unknown
-    let blobFeeRaw: unknown
-    let priorityFeeRaw: unknown
-    let txpoolRaw: unknown
-    let nodeInfoRaw: unknown
-
+    let results: unknown[]
     try {
-      ;[
-        syncing,
-        latestRaw,
-        safeRaw,
-        finalizedRaw,
-        feeHistoryRaw,
-        blobFeeRaw,
-        priorityFeeRaw,
-        txpoolRaw,
-        nodeInfoRaw,
-      ] = await Promise.all([
-        localRpc('eth_syncing', [], WALLET_RPC_PORT),
-        localRpc('eth_getBlockByNumber', ['latest', false], WALLET_RPC_PORT),
-        localRpc(
-          'eth_getBlockByNumber',
-          ['safe', false],
-          WALLET_RPC_PORT,
-        ).catch(() => null),
-        localRpc(
-          'eth_getBlockByNumber',
-          ['finalized', false],
-          WALLET_RPC_PORT,
-        ).catch(() => null),
-        localRpc(
-          'eth_feeHistory',
-          ['0x14', 'latest', [50]],
-          WALLET_RPC_PORT,
-        ).catch(() => null),
-        localRpc('eth_blobBaseFee', [], WALLET_RPC_PORT).catch(() => null),
-        localRpc('eth_maxPriorityFeePerGas', [], WALLET_RPC_PORT).catch(
-          () => null,
-        ),
-        localRpc('txpool_status', [], adminPort).catch(() => null),
-        localRpc('admin_nodeInfo', [], adminPort).catch(() => null),
+      results = await Promise.all([
+        rpc('eth_syncing'),
+        rpc('eth_getBlockByNumber', ['latest', false]),
+        optional('eth_getBlockByNumber', ['safe', false]),
+        optional('eth_getBlockByNumber', ['finalized', false]),
+        optional('eth_feeHistory', ['0x14', 'latest', [50]]),
+        optional('eth_blobBaseFee'),
+        optional('eth_maxPriorityFeePerGas'),
+        optional('txpool_status', [], adminPort),
+        optional('admin_nodeInfo', [], adminPort),
       ])
     } catch {
       return {
         version: '1',
         title: i18n('Ethereum Pulse'),
         message: i18n(
-          'Execution RPC is not ready yet. Wait for Nethermind to start and try again.',
+          'Wallet RPC is not ready yet. Wait for Nethermind to start and try again.',
         ),
         result: null,
       }
     }
+    const [
+      syncing,
+      latestRaw,
+      safeRaw,
+      finalizedRaw,
+      feeHistoryRaw,
+      blobFeeRaw,
+      priorityFeeRaw,
+      txpoolRaw,
+      nodeInfoRaw,
+    ] = results
 
     const latest = parseBlock(latestRaw)
-    const session = await readSessionStats()
-    if (!latest) {
+    if (!latest || latest.number === 0) {
       return {
         version: '1',
         title: i18n('Ethereum Pulse'),
@@ -163,25 +137,17 @@ export const ethereumPulse = sdk.Action.withoutInput(
     const safe = parseBlock(safeRaw)
     const finalized = parseBlock(finalizedRaw)
 
-    // Fetch the preceding recent blocks in parallel for builders, TPS, and EIP-1559 burn.
-    const blockNumbersToFetch: number[] = []
-    for (
-      let n = latest.number - 1;
-      n >= Math.max(0, latest.number - (RECENT_BLOCK_COUNT - 1));
-      n--
-    ) {
-      blockNumbersToFetch.push(n)
-    }
     const olderBlocksRaw = await Promise.all(
-      blockNumbersToFetch.map((n) =>
-        localRpc(
-          'eth_getBlockByNumber',
-          [`0x${n.toString(16)}`, false],
-          WALLET_RPC_PORT,
-        ).catch(() => null),
+      Array.from(
+        { length: Math.min(RECENT_BLOCK_COUNT - 1, latest.number) },
+        (_, i) =>
+          optional('eth_getBlockByNumber', [
+            `0x${(latest.number - 1 - i).toString(16)}`,
+            false,
+          ]),
       ),
     )
-    const blocks: BlockSummary[] = [
+    const blocks = [
       latest,
       ...olderBlocksRaw
         .map(parseBlock)
@@ -189,8 +155,6 @@ export const ethereumPulse = sdk.Action.withoutInput(
     ]
 
     const nowSec = Date.now() / 1000
-    const headAgeSec = Math.max(0, nowSec - latest.timestamp)
-
     const md: string[] = []
     if (syncing !== false) {
       md.push(
@@ -199,41 +163,70 @@ export const ethereumPulse = sdk.Action.withoutInput(
       )
     }
 
-    // 1. Chain Head & Finality
-    const safeDelta = safe ? latest.number - safe.number : null
-    const finDelta = finalized ? latest.number - finalized.number : null
-    const finAgeSec = finalized
-      ? Math.max(0, nowSec - finalized.timestamp)
-      : null
-    const finalityBadge =
-      finDelta === null
-        ? '—'
-        : finDelta <= 128
-          ? i18n('✅ Finality healthy (${blocks} blocks / ~${age} behind)', {
-              blocks: String(finDelta),
-              age: formatAgeShort(finAgeSec ?? finDelta * 12),
-            })
-          : i18n('⚠️ Finality lagging (${blocks} blocks behind)', {
-              blocks: String(finDelta),
-            })
-
+    const headParts = [
+      i18n('**Head**: #${block} (${age} ago)', {
+        block: num(latest.number),
+        age: formatAgeShort(nowSec - latest.timestamp),
+      }),
+    ]
+    if (safe)
+      headParts.push(
+        i18n('**Safe**: #${block} (-${delta})', {
+          block: num(safe.number),
+          delta: String(latest.number - safe.number),
+        }),
+      )
+    if (finalized)
+      headParts.push(
+        i18n('**Finalized**: #${block}', { block: num(finalized.number) }),
+      )
     md.push(
       `### ⛓️ ${i18n('Chain Head & Finality')}`,
-      `- **${i18n('Head')}**: #${latest.number.toLocaleString('en-US')} (${i18n('${age} ago', { age: formatAgeShort(headAgeSec) })})` +
-        (safe
-          ? ` • **${i18n('Safe')}**: #${safe.number.toLocaleString('en-US')} (-${safeDelta})`
-          : '') +
-        (finalized
-          ? ` • **${i18n('Finalized')}**: #${finalized.number.toLocaleString('en-US')}`
-          : ''),
-      `- ${finalityBadge}`,
+      `- ${headParts.join(' • ')}`,
     )
+    if (finalized) {
+      const finDelta = latest.number - finalized.number
+      md.push(
+        `- ${
+          finDelta <= 128
+            ? i18n('✅ Finality healthy (${blocks} blocks / ~${age} behind)', {
+                blocks: String(finDelta),
+                age: formatAgeShort(nowSec - finalized.timestamp),
+              })
+            : i18n('⚠️ Finality lagging (${blocks} blocks behind)', {
+                blocks: String(finDelta),
+              })
+        }`,
+      )
+    }
 
-    // 2. Gas & Blob Fee Market + 20-block Sparklines
     const baseFeeWei = latest.baseFeePerGas
     const priorityFeeWei = parseHexBigInt(priorityFeeRaw) ?? 0n
     const blobFeeWei = parseHexBigInt(blobFeeRaw)
     const totalFeePerGas = baseFeeWei + priorityFeeWei
+    const feeParts = [
+      i18n('**Base Fee**: `${base}` • **Priority Tip**: `${tip}`', {
+        base: formatGwei(baseFeeWei),
+        tip: formatGwei(priorityFeeWei),
+      }),
+    ]
+    if (blobFeeWei !== null)
+      feeParts.push(
+        i18n('**Blob Base Fee**: `${fee}`', { fee: formatGwei(blobFeeWei) }),
+      )
+    md.push(
+      '',
+      `### ⛽ ${i18n('Gas & Blob Fee Market')}`,
+      `- ${feeParts.join(' • ')}`,
+      `- ${i18n(
+        '**Estimated Tx Costs**: ETH Transfer `${transfer}` • ERC-20 `${erc20}` • DEX Swap `${swap}`',
+        {
+          transfer: formatEth(totalFeePerGas * 21_000n),
+          erc20: formatEth(totalFeePerGas * 65_000n),
+          swap: formatEth(totalFeePerGas * 150_000n),
+        },
+      )}`,
+    )
 
     const feeHist = asObject(feeHistoryRaw)
     const baseFeeSeries = Array.isArray(feeHist?.baseFeePerGas)
@@ -247,51 +240,34 @@ export const ethereumPulse = sdk.Action.withoutInput(
           (v): v is number => typeof v === 'number' && Number.isFinite(v),
         )
       : []
+    const sparkLines: string[] = []
+    if (baseFeeSeries.length >= 2)
+      sparkLines.push(
+        i18n('Base Fee (${count}b): ${spark}  (${min} – ${max} gwei)', {
+          count: String(baseFeeSeries.length),
+          spark: renderSparkline(baseFeeSeries),
+          min: Math.min(...baseFeeSeries).toFixed(3),
+          max: Math.max(...baseFeeSeries).toFixed(3),
+        }),
+      )
+    if (gasRatioSeries.length >= 2)
+      sparkLines.push(
+        i18n('Fullness (${count}b): ${spark}  (avg ${avg}%)', {
+          count: String(gasRatioSeries.length),
+          spark: renderSparkline(gasRatioSeries),
+          avg: String(
+            Math.round(
+              (gasRatioSeries.reduce((a, b) => a + b, 0) /
+                gasRatioSeries.length) *
+                100,
+            ),
+          ),
+        }),
+      )
+    if (sparkLines.length > 0) md.push('```', ...sparkLines, '```')
 
-    md.push(
-      '',
-      `### ⛽ ${i18n('Gas & Blob Fee Market')}`,
-      `- **${i18n('Base Fee')}**: \`${formatGwei(baseFeeWei)}\` • **${i18n('Priority Tip')}**: \`${formatGwei(priorityFeeWei)}\`` +
-        (blobFeeWei !== null
-          ? ` • **${i18n('Blob Base Fee')}**: \`${formatGwei(blobFeeWei)}\``
-          : ''),
-      `- **${i18n('Estimated Tx Costs')}**: ETH Transfer \`${formatEth(totalFeePerGas * 21_000n)}\` • ERC-20 \`${formatEth(totalFeePerGas * 65_000n)}\` • DEX Swap \`${formatEth(totalFeePerGas * 150_000n)}\``,
-    )
-
-    if (baseFeeSeries.length >= 2 || gasRatioSeries.length >= 2) {
-      const sparkLines: string[] = []
-      if (baseFeeSeries.length >= 2) {
-        const minG = Math.min(...baseFeeSeries).toFixed(3)
-        const maxG = Math.max(...baseFeeSeries).toFixed(3)
-        sparkLines.push(
-          `Base Fee (${baseFeeSeries.length}b): ${renderSparkline(baseFeeSeries)}  (${minG} – ${maxG} gwei)`,
-        )
-      }
-      if (gasRatioSeries.length >= 2) {
-        const avgPct = Math.round(
-          (gasRatioSeries.reduce((a, b) => a + b, 0) / gasRatioSeries.length) *
-            100,
-        )
-        sparkLines.push(
-          `Fullness (${gasRatioSeries.length}b): ${renderSparkline(gasRatioSeries)}  (avg ${avgPct}%)`,
-        )
-      }
-      md.push('```', ...sparkLines, '```')
-    }
-
-    // 3. EIP-1559 Burn & Recent Activity
     const windowBurnWei = blocks.reduce((acc, b) => acc + b.burnedWei, 0n)
     const windowTxs = blocks.reduce((acc, b) => acc + b.txCount, 0)
-    const windowBlobs = blocks.reduce((acc, b) => acc + b.blobs, 0)
-    const avgFullPct = Math.round(
-      (blocks.reduce(
-        (acc, b) =>
-          acc + (b.gasLimit > 0n ? Number(b.gasUsed) / Number(b.gasLimit) : 0),
-        0,
-      ) /
-        blocks.length) *
-        100,
-    )
     const spanSec =
       blocks.length >= 2
         ? Math.max(
@@ -299,14 +275,9 @@ export const ethereumPulse = sdk.Action.withoutInput(
             blocks[0].timestamp - blocks[blocks.length - 1].timestamp,
           )
         : 12
-    const avgTps = (windowTxs / spanSec).toFixed(1)
-    const burnPerHourWei =
-      spanSec > 0 ? (windowBurnWei * 3600n) / BigInt(Math.round(spanSec)) : 0n
-
     const builderCounts = new Map<string, number>()
-    for (const b of blocks) {
+    for (const b of blocks)
       builderCounts.set(b.builder, (builderCounts.get(b.builder) ?? 0) + 1)
-    }
     const topBuilders = [...builderCounts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 5)
@@ -315,13 +286,36 @@ export const ethereumPulse = sdk.Action.withoutInput(
 
     md.push(
       '',
-      `### 🔥 ${i18n('EIP-1559 Burn & Network Activity')} (${i18n('last ${count} blocks', { count: String(blocks.length) })})`,
-      `- **${i18n('ETH Burned')}**: \`${formatEth(latest.burnedWei)}\` (${i18n('latest block')}) • \`${formatEth(windowBurnWei)}\` (${blocks.length}b) • ~\`${formatEth(burnPerHourWei)}/hr\``,
-      `- **${i18n('Throughput')}**: **${avgTps} TPS** (${windowTxs.toLocaleString('en-US')} txs) • **${avgFullPct}%** ${i18n('avg gas fullness')} • **${windowBlobs}** ${i18n('L2 blobs')}`,
-      `- **${i18n('Block Builders')}**: ${topBuilders}`,
+      `### 🔥 ${i18n('EIP-1559 Burn & Network Activity (last ${count} blocks)', { count: String(blocks.length) })}`,
+      `- ${i18n(
+        '**ETH Burned**: `${latest}` (latest block) • `${window}` (${count}b) • ~`${perHour}/hr`',
+        {
+          latest: formatEth(latest.burnedWei),
+          window: formatEth(windowBurnWei),
+          count: String(blocks.length),
+          perHour: formatEth(
+            (windowBurnWei * 3600n) / BigInt(Math.round(spanSec)),
+          ),
+        },
+      )}`,
+      `- ${i18n(
+        '**Throughput**: **${tps} TPS** (${txs} txs) • **${fullness}%** avg gas fullness • **${blobs}** L2 blobs',
+        {
+          tps: (windowTxs / spanSec).toFixed(1),
+          txs: num(windowTxs),
+          fullness: String(
+            Math.round(
+              (blocks.reduce((acc, b) => acc + fullness(b), 0) /
+                blocks.length) *
+                100,
+            ),
+          ),
+          blobs: String(blocks.reduce((acc, b) => acc + b.blobs, 0)),
+        },
+      )}`,
+      `- ${i18n('**Block Builders**: ${builders}', { builders: topBuilders })}`,
     )
 
-    // 4. Local Mempool
     const txpool = asObject(txpoolRaw)
     const pendingTxs = parseHexNumber(txpool?.pending)
     const queuedTxs = parseHexNumber(txpool?.queued)
@@ -329,103 +323,80 @@ export const ethereumPulse = sdk.Action.withoutInput(
       md.push(
         '',
         `### 📥 ${i18n('Local Mempool')}`,
-        `- **${i18n('Pending')}**: ${(pendingTxs ?? 0).toLocaleString('en-US')} ${i18n('txs')} • **${i18n('Queued')}**: ${(queuedTxs ?? 0).toLocaleString('en-US')} ${i18n('txs')}`,
+        `- ${i18n('**Pending**: ${pending} txs • **Queued**: ${queued} txs', {
+          pending: num(pendingTxs ?? 0),
+          queued: num(queuedTxs ?? 0),
+        })}`,
       )
     }
 
-    // 5. Session Scorecard
+    const session = await readSessionStats()
     if (session) {
-      const uptimeMs = Math.max(0, Date.now() - Date.parse(session.startedAt))
-      const avgMs =
-        session.singleBlocksTimed > 0
-          ? (session.totalProcessMs / session.singleBlocksTimed).toFixed(1)
-          : null
       const speedBits: string[] = []
-      if (avgMs !== null) speedBits.push(`avg ${avgMs} ms`)
+      if (session.singleBlocksTimed > 0)
+        speedBits.push(
+          i18n('avg ${ms} ms', {
+            ms: (session.totalProcessMs / session.singleBlocksTimed).toFixed(1),
+          }),
+        )
       if (session.minBlockMs !== null)
-        speedBits.push(`fastest ${session.minBlockMs.toFixed(1)} ms`)
+        speedBits.push(
+          i18n('fastest ${ms} ms', { ms: session.minBlockMs.toFixed(1) }),
+        )
       if (session.maxBlockMs !== null)
-        speedBits.push(`slowest ${session.maxBlockMs.toFixed(1)} ms`)
+        speedBits.push(
+          i18n('slowest ${ms} ms', { ms: session.maxBlockMs.toFixed(1) }),
+        )
       if (session.peakMGasPerSec !== null)
-        speedBits.push(`peak ${session.peakMGasPerSec.toFixed(0)} MGas/s`)
+        speedBits.push(
+          i18n('peak ${mgas} MGas/s', {
+            mgas: session.peakMGasPerSec.toFixed(0),
+          }),
+        )
 
       md.push(
         '',
         `### 🏆 ${i18n('Your Node’s Session Scorecard')}`,
-        `- **${i18n('Uptime')}**: ${formatDuration(uptimeMs)} • **${i18n('Blocks Verified')}**: ${session.blocksValidated.toLocaleString('en-US')} • **${i18n('Txs Verified')}**: ${session.txsVerified.toLocaleString('en-US')}`,
-        `- **${i18n('Gas Executed')}**: ${session.totalMGas.toLocaleString('en-US', { maximumFractionDigits: 1 })} MGas • **${i18n('Blobs Verified')}**: ${session.blobsValidated.toLocaleString('en-US')}`,
+        `- ${i18n(
+          '**Uptime**: ${uptime} • **Blocks Verified**: ${blocks} • **Txs Verified**: ${txs}',
+          {
+            uptime: formatDuration(
+              Math.max(0, Date.now() - Date.parse(session.startedAt)),
+            ),
+            blocks: num(session.blocksValidated),
+            txs: num(session.txsVerified),
+          },
+        )}`,
+        `- ${i18n(
+          '**Gas Executed**: ${gas} MGas • **Blobs Verified**: ${blobs}',
+          {
+            gas: session.totalMGas.toLocaleString('en-US', {
+              maximumFractionDigits: 1,
+            }),
+            blobs: num(session.blobsValidated),
+          },
+        )}`,
       )
-      if (speedBits.length > 0) {
-        md.push(`- **${i18n('Execution Speed')}**: ${speedBits.join(' • ')}`)
-      }
+      if (speedBits.length > 0)
+        md.push(
+          `- ${i18n('**Execution Speed**: ${speeds}', { speeds: speedBits.join(' • ') })}`,
+        )
     }
 
-    // Collapsible Recent Blocks Table
-    const tableLines: string[] = [
-      `${pad('Block', 11)} ${pad('Age', 7)} ${pad('Txs', 6)} ${pad('Full', 6)} ${pad('Base Fee', 12)} ${pad('Blobs', 6)} ${pad('Burned ETH', 14)} Builder`,
+    const tableLines = [
+      `${pad(i18n('Block'), 11)} ${pad(i18n('Age'), 7)} ${pad(i18n('Txs'), 6)} ${pad(i18n('Full'), 6)} ${pad(i18n('Base Fee'), 12)} ${pad(i18n('Blobs'), 6)} ${pad(i18n('Burned ETH'), 14)} ${i18n('Builder')}`,
       '-'.repeat(84),
+      ...blocks.map(
+        (b) =>
+          `${pad(num(b.number), 11)} ${pad(formatAgeShort(nowSec - b.timestamp), 7)} ${pad(String(b.txCount), 6)} ${pad(b.gasLimit > 0n ? `${Math.round(fullness(b) * 100)}%` : '—', 6)} ${pad(formatGwei(b.baseFeePerGas), 12)} ${pad(String(b.blobs), 6)} ${pad(formatEth(b.burnedWei), 14)} ${b.builder}`,
+      ),
     ]
-    for (const b of blocks) {
-      const fullPct =
-        b.gasLimit > 0n
-          ? `${Math.round((Number(b.gasUsed) / Number(b.gasLimit)) * 100)}%`
-          : '—'
-      tableLines.push(
-        `${pad(b.number.toLocaleString('en-US'), 11)} ${pad(formatAgeShort(Math.max(0, nowSec - b.timestamp)), 7)} ${pad(String(b.txCount), 6)} ${pad(fullPct, 6)} ${pad(formatGwei(b.baseFeePerGas), 12)} ${pad(String(b.blobs), 6)} ${pad(formatEth(b.burnedWei), 14)} ${b.builder}`,
-      )
-    }
 
     const nodeInfo = asObject(nodeInfoRaw)
-    const members: Array<
-      | {
-          type: 'multiline'
-          name: string
-          description: string | null
-          value: string
-          copyable: boolean
-          qr: boolean
-          masked: boolean
-          filename: string | null
-        }
-      | {
-          type: 'single'
-          name: string
-          description: string | null
-          value: string
-          copyable: boolean
-          qr: boolean
-          masked: boolean
-          launchable: boolean
-        }
-    > = [
-      {
-        type: 'multiline',
-        name: i18n('Recent Blocks (${count})', {
-          count: String(blocks.length),
-        }),
-        description: i18n(
-          'Block-by-block gas utilization, base fee, L2 blobs, EIP-1559 burn, and builder.',
-        ),
-        value: tableLines.join('\n'),
-        copyable: true,
-        qr: false,
-        masked: false,
-        filename: 'nethermind-pulse.txt',
-      },
-    ]
-
-    if (typeof nodeInfo?.name === 'string' && nodeInfo.name.length > 0) {
-      members.push({
-        type: 'single',
-        name: i18n('Client Identity'),
-        description: null,
-        value: nodeInfo.name,
-        copyable: true,
-        qr: false,
-        masked: false,
-        launchable: false,
-      })
-    }
+    const clientName =
+      typeof nodeInfo?.name === 'string' && nodeInfo.name.length > 0
+        ? nodeInfo.name
+        : null
 
     return {
       version: '1',
@@ -433,7 +404,36 @@ export const ethereumPulse = sdk.Action.withoutInput(
       message: md.join('\n'),
       result: {
         type: 'group',
-        value: members,
+        value: [
+          {
+            type: 'multiline',
+            name: i18n('Recent Blocks (${count})', {
+              count: String(blocks.length),
+            }),
+            description: i18n(
+              'Block-by-block gas utilization, base fee, L2 blobs, EIP-1559 burn, and builder.',
+            ),
+            value: tableLines.join('\n'),
+            copyable: true,
+            qr: false,
+            masked: false,
+            filename: 'nethermind-pulse.txt',
+          },
+          ...(clientName
+            ? [
+                {
+                  type: 'single' as const,
+                  name: i18n('Client Identity'),
+                  description: null,
+                  value: clientName,
+                  copyable: true,
+                  qr: false,
+                  masked: false,
+                  launchable: false,
+                },
+              ]
+            : []),
+        ],
       },
     }
   },

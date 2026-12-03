@@ -5,13 +5,13 @@ export const manifest = setupManifest({
   id: 'nethermind',
   title: 'Nethermind',
   license: 'LGPL-3.0-only',
-  packageRepo: 'https://github.com/Scott-Sanderson/nethermind-startos',
+  packageRepo: 'https://github.com/Start9-Community/nethermind-startos',
   upstreamRepo: 'https://github.com/NethermindEth/nethermind',
   marketingUrl: 'https://nethermind.io/',
   donationUrl: null,
   description: { short, long },
   hardwareRequirements: {
-    ram: 24 * 1024 ** 3, // 24 GiB floor excludes 16 GB devices while allowing 32 GB hosts with iGPU carve-outs
+    ram: 24 * 1024 ** 3, // admits 32 GB hosts whose iGPU carve-out reduces reported RAM
   },
   sharedVolumes: true,
   volumes: ['config', 'chain', 'engine-auth'],

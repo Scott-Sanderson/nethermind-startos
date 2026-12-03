@@ -7,14 +7,11 @@ import {
   ENGINE_API_PORT,
   FULL_HISTORY_MIN_BYTES,
   LOCAL_STORAGE_ID,
-  MemoryProfile,
-  PEER_HOST_ID,
   POST_MERGE_MIN_BYTES,
   ROLLING_MIN_BYTES,
   WALLET_RPC_PORT,
   formatStorageSize,
   isHighRam,
-  isLowRam,
   isPreferredRam,
   localDiskUsage,
 } from '../utils'
@@ -22,27 +19,8 @@ import {
 const { InputSpec, Value } = sdk
 const unset = '__choose__'
 
-function buildResourceWarning(): string {
-  // StartOS reserves ~1 GiB below host MemTotal for the OS/host.
-  const total = formatStorageSize(totalmem() + 1024 ** 3)
-
-  if (isLowRam()) {
-    return i18n(
-      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) requires 32 GB RAM minimum (64 GB preferred) and a 2 TB+ SSD. Running below 32 GB RAM risks OOM crashes — use Shared Server, keep peers low, and stop all other heavy services.',
-      { total },
-    )
-  }
-  if (isPreferredRam()) {
-    return i18n(
-      'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~12–16 GiB combined in Shared Server mode or ~20–24+ GiB in Dedicated Node mode, and requires a fast 2 TB+ SSD.',
-      { total },
-    )
-  }
-  return i18n(
-    'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~12–16 GiB combined in Shared Server mode (32 GB is the practical minimum; 64 GB preferred if running Bitcoin, Mempool, and other heavy services) and requires a fast 2 TB+ SSD. Choose Shared Server if you run other services alongside Ethereum; choose Dedicated Node only if Ethereum is your server’s primary workload.',
-    { total },
-  )
-}
+const recommendedProfile = () =>
+  isHighRam() && isPreferredRam() ? 'dedicated' : 'shared'
 
 const inputSpec = InputSpec.of({
   storage: Value.dynamicSelect(async ({ effects }) => {
@@ -86,7 +64,6 @@ const inputSpec = InputSpec.of({
     const highRam = isHighRam()
     const preferredRam = isPreferredRam()
     const values: Record<string, string> = {
-      [unset]: i18n('Choose memory profile'),
       shared: preferredRam
         ? i18n('Shared Server (~12–16 GiB)')
         : i18n('Shared Server (~12–16 GiB, Recommended)'),
@@ -99,14 +76,19 @@ const inputSpec = InputSpec.of({
     return {
       name: i18n('Memory profile'),
       description: i18n(
-        'Estimated total RAM for Ethereum (Nethermind + consensus). Choose Shared Server to leave room for other services on a 32 GB box, or Dedicated Node for maximum sync and RPC speed on a dedicated 32 GB or 64 GB+ server.',
+        'Estimated total RAM for Ethereum (Nethermind + consensus). Shared Server leaves room for other services and is recommended when StartOS reports less than 48 GiB of RAM to the service (a 32 GB server). Dedicated Node uses larger caches for faster sync and RPC and is recommended at 48 GiB or more (a 64 GB server).',
       ),
-      warning: highRam
-        ? null
-        : i18n(
-            'Dedicated Node is hidden on devices with less than 32 GB of RAM to prevent out-of-memory crashes.',
-          ),
-      default: unset,
+      warning: !highRam
+        ? i18n(
+            'Dedicated Node is hidden when StartOS reports less than 24 GiB of RAM to the service, to prevent out-of-memory crashes.',
+          )
+        : preferredRam
+          ? null
+          : i18n(
+              'This server has ~${total} RAM and runs without swap. Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~12–16 GiB combined in Shared Server mode and requires a fast 2 TB+ SSD. 32 GB of RAM is the recommended minimum; 64 GB if you also run Bitcoin, Mempool, or other heavy services. Choose Shared Server if you run other services alongside Ethereum.',
+              { total: formatStorageSize(totalmem() + 1024 ** 3) },
+            ),
+      default: recommendedProfile(),
       values,
       disabled: false,
     }
@@ -128,7 +110,7 @@ const inputSpec = InputSpec.of({
   executionPort: Value.number({
     name: i18n('Execution peer port'),
     description: i18n(
-      'TCP and UDP port used for execution peers. Changing this port retires the previous port binding and restarts Nethermind.',
+      'TCP and UDP port for Peer Network. Nethermind advertises this port to peers, so change it only if another service already uses it, then set the same external port on Peer Network.',
     ),
     required: true,
     default: DEFAULT_P2P_PORT,
@@ -139,37 +121,16 @@ const inputSpec = InputSpec.of({
     units: null,
   }),
 
-  executionPeers: Value.dynamicNumber(async () => {
-    const lowRam = isLowRam()
-    return {
-      name: i18n('Maximum execution peers'),
-      description: i18n(
-        'Higher peer limits use more RAM and bandwidth. Capped at 50 on devices with less than 32 GB of RAM.',
-      ),
-      warning: null,
-      placeholder: null,
-      required: true,
-      default: lowRam ? 25 : 50,
-      min: 1,
-      max: lowRam ? 50 : 200,
-      integer: true,
-      step: 1,
-      units: null,
-      disabled: false,
-    }
-  }),
-
-  thermalProtection: Value.select({
-    name: i18n('Thermal protection'),
-    description: i18n(
-      'Protects compact servers from overheating during sync by dynamically throttling Nethermind CPU cores and disk I/O without restarting. Changes apply immediately without interrupting sync.',
-    ),
-    default: 'auto',
-    values: {
-      auto: i18n('Automatic (Recommended)'),
-      quiet: i18n('Low Heat / Quiet'),
-      off: i18n('Monitoring Only'),
-    },
+  executionPeers: Value.number({
+    name: i18n('Maximum execution peers'),
+    description: i18n('Higher peer limits use more RAM and bandwidth.'),
+    required: true,
+    default: 50,
+    min: 1,
+    max: 200,
+    integer: true,
+    step: 1,
+    units: null,
   }),
 })
 
@@ -178,9 +139,9 @@ export const configure = sdk.Action.withInput(
   async () => ({
     name: i18n('Settings'),
     description: i18n(
-      'Choose storage, memory profile, history retention, peer limits, and thermal protection.',
+      'Choose storage, memory profile, history retention, and peer limits.',
     ),
-    warning: buildResourceWarning(),
+    warning: null,
     allowedStatuses: 'any',
     group: i18n('Configuration'),
     visibility: 'enabled',
@@ -189,65 +150,55 @@ export const configure = sdk.Action.withInput(
   async () => {
     const store = await storeJson.read().once()
     if (!store) return undefined
-    const maxPeers = isLowRam() ? 50 : 200
-    const profile =
-      store.memoryProfile === 'low-ram' ||
-      (store.memoryProfile === 'dedicated' && !isHighRam())
-        ? 'shared'
-        : (store.memoryProfile ?? unset)
     return {
       storage: store.storage ?? unset,
-      memoryProfile: profile,
+      memoryProfile:
+        store.memoryProfile === 'dedicated' && !isHighRam()
+          ? 'shared'
+          : (store.memoryProfile ?? recommendedProfile()),
       history: store.history,
       executionPort: store.executionPort,
-      executionPeers: Math.min(store.executionPeers, maxPeers),
-      thermalProtection: store.thermalProtection,
+      executionPeers: store.executionPeers,
     }
   },
   async ({ effects, input }) => {
     if (input.storage === unset)
       throw new Error(i18n('Choose a storage location.'))
 
-    if (input.memoryProfile === unset)
+    const memoryProfile = input.memoryProfile
+    if (memoryProfile !== 'shared' && memoryProfile !== 'dedicated')
       throw new Error(i18n('Choose a memory profile.'))
 
-    if (input.memoryProfile === 'dedicated' && !isHighRam())
+    if (memoryProfile === 'dedicated' && !isHighRam())
       throw new Error(
         i18n(
-          'Dedicated Node requires at least 32 GB of RAM. Choose Shared Server instead.',
+          'Dedicated Node requires at least 24 GiB of RAM available to the service. Choose Shared Server instead.',
         ),
       )
 
     if (input.storage === LOCAL_STORAGE_ID) {
       const disk = await localDiskUsage()
-      if (disk) {
-        if (disk.total < ROLLING_MIN_BYTES) {
-          throw new Error(
-            i18n(
-              'The StartOS data drive (${total}) is too small for Ethereum Mainnet (at least 750 GiB required). Grant and select a larger shared volume instead.',
-              { total: formatStorageSize(disk.total) },
-            ),
-          )
-        }
-        if (
-          input.history === 'post-merge' &&
-          disk.total < POST_MERGE_MIN_BYTES
-        ) {
-          throw new Error(
-            i18n(
-              'The StartOS data drive (${total}) is too small for Post-Merge history (at least 1.3 TiB required). Choose Rolling expiry or select a larger shared volume.',
-              { total: formatStorageSize(disk.total) },
-            ),
-          )
-        }
-        if (input.history === 'full' && disk.total < FULL_HISTORY_MIN_BYTES) {
-          throw new Error(
-            i18n(
-              'The StartOS data drive (${total}) is too small for Full block history (at least 1.8 TiB required). Choose Rolling expiry or select a larger shared volume.',
-              { total: formatStorageSize(disk.total) },
-            ),
-          )
-        }
+      const need =
+        input.history === 'full'
+          ? FULL_HISTORY_MIN_BYTES
+          : input.history === 'post-merge'
+            ? POST_MERGE_MIN_BYTES
+            : ROLLING_MIN_BYTES
+      const previousStorage = await storeJson.read((s) => s.storage).once()
+      if (
+        previousStorage !== LOCAL_STORAGE_ID &&
+        disk &&
+        disk.available < need
+      ) {
+        throw new Error(
+          i18n(
+            'The StartOS data drive has only ${free} free; the chosen history needs at least ${need}. Free up space, or grant and select a larger shared volume.',
+            {
+              free: formatStorageSize(disk.available),
+              need: formatStorageSize(need),
+            },
+          ),
+        )
       }
     } else {
       const grant = (await sdk.getSharedVolumes(effects).once()).find(
@@ -266,41 +217,12 @@ export const configure = sdk.Action.withInput(
         ),
       )
 
-    const prev = await storeJson.read().once()
-    const oldPort = prev?.executionPort
-    const memoryProfile = input.memoryProfile as MemoryProfile
-    const restartRequired =
-      !prev ||
-      prev.storage !== input.storage ||
-      prev.memoryProfile !== memoryProfile ||
-      prev.history !== input.history ||
-      prev.executionPort !== input.executionPort ||
-      prev.executionPeers !== input.executionPeers
-
     await storeJson.merge(effects, {
       storage: input.storage,
       memoryProfile,
       history: input.history,
       executionPort: input.executionPort,
       executionPeers: input.executionPeers,
-      thermalProtection: input.thermalProtection,
     })
-
-    if (oldPort && oldPort !== input.executionPort) {
-      await sdk.MultiHost.of(effects, PEER_HOST_ID).retirePort(oldPort)
-    }
-
-    return {
-      version: '1',
-      title: i18n('Configuration saved'),
-      message: restartRequired
-        ? i18n(
-            'The service restarts when settings change. Confirm the advertised external port matches the peer port.',
-          )
-        : i18n(
-            'Thermal protection updated immediately without restarting Nethermind.',
-          ),
-      result: null,
-    }
   },
 )

@@ -1,5 +1,6 @@
-import { readFile, statfs, writeFile } from 'node:fs/promises'
-import { totalmem } from 'node:os'
+import { statfs } from 'node:fs/promises'
+import { availableParallelism, totalmem } from 'node:os'
+import { T } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
 
 export const WALLET_RPC_PORT = 8545
@@ -14,32 +15,26 @@ export const LOCAL_STORAGE_ID = '__local__'
 const MiB = 1024 ** 2
 const GiB = 1024 ** 3
 
-// StartOS caps service-container RAM 1 GiB below host MemTotal, and iGPU
-// carve-outs reduce it further — a 32 GB host reports ~29 GiB here, while a
-// legacy 16 GB host reports ~14.6 GiB.
-export const LOW_RAM_BYTES = 20 * GiB
-export const HIGH_RAM_BYTES = 24 * GiB
-export const PREFERRED_RAM_BYTES = 48 * GiB
+// totalmem() inside the service container reads about 1 GiB below the host's RAM.
+const HIGH_RAM_BYTES = 24 * GiB
+const PREFERRED_RAM_BYTES = 48 * GiB
 
-// Mainnet disk capacity thresholds (bytes), based on Nethermind's documented
-// database sizes plus headroom for growth and state pruning.
 export const ROLLING_MIN_BYTES = 750 * GiB
 export const POST_MERGE_MIN_BYTES = 1300 * GiB
 export const FULL_HISTORY_MIN_BYTES = 1800 * GiB
 
-// Live free-space thresholds on the mounted /chain volume.
 export const DISK_CRITICAL_FREE_BYTES = 50 * GiB
 export const DISK_PRUNING_FREE_BYTES = 250 * GiB
 
-export type SharedVolumeGrant = {
-  id: string
-  readonly: boolean
-  availability: 'unknown' | 'available' | 'unavailable'
-}
+const MAX_PARTIAL_CHARS = 8192
+const ANSI_RE = /\x1b\[[0-9;]*m/g
+
+export const adminRpcPort = (executionPort: number) =>
+  executionPort === 8546 ? 8547 : 8546
 
 export function storageReady(
   selected: string | null | undefined,
-  grants: readonly SharedVolumeGrant[],
+  grants: readonly T.GrantedSharedVolume[],
 ): boolean {
   if (!selected) return false
   if (selected === LOCAL_STORAGE_ID) return true
@@ -53,65 +48,70 @@ export function asObject(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-export type MemoryProfile = 'shared' | 'dedicated'
-
-export type MemoryBudget = {
-  profile: MemoryProfile
-  containerRamBytes: number
-  dbSharedBlockCacheBytes: number
-  dbStateRowCacheBytes: number
-  pruningCacheMb: number
-  pruningDirtyCacheMb: number
-  flatBlockCacheBytes: number
-  flatCompressedNodeBufferBytes: number
-  flatArenaPageCacheBytes: number
-  flatMaxInMemorySnapshotBytes: number
-  blocksPreWarming: 'Block' | 'BlockAndMempool'
-  mergeCollectionsPerDecommit: number
-  txPoolSize: number
-  txPoolBlobCacheSize: number
-  dotnetGcServer: '0' | '1'
-  dotnetGcDynamicAdaptationMode: '0' | '1'
-  dotnetGcHardLimitBytes: number
-  dotnetGcHardLimitHex: string
-  dotnetGcConserveMemory: string
-  mallocArenaMax: string
+export async function rpc(
+  method: string,
+  params: unknown[] = [],
+  port = WALLET_RPC_PORT,
+): Promise<unknown> {
+  const response = await fetch(`http://127.0.0.1:${port}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) throw new Error(`RPC HTTP ${response.status}`)
+  const body = asObject(await response.json())
+  if (!body || body.error || body.result === undefined)
+    throw new Error('RPC error')
+  return body.result
 }
 
-export function isLowRam(): boolean {
-  return totalmem() < LOW_RAM_BYTES
+export function parseHexNumber(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null
+  const n = parseInt(value.slice(2), 16)
+  return Number.isSafeInteger(n) ? n : null
 }
 
-export function isHighRam(): boolean {
-  return totalmem() >= HIGH_RAM_BYTES
+export function parseHexBigInt(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null
+  return BigInt(value)
 }
 
-export function isPreferredRam(): boolean {
-  return totalmem() >= PREFERRED_RAM_BYTES
+export function pad(text: string, width: number): string {
+  return text.length >= width
+    ? text.slice(0, width)
+    : text + ' '.repeat(width - text.length)
 }
 
-/**
- * Compute Nethermind 2.3+ native DB (`Db.*`, `Pruning.*`, `FlatDb.*`),
- * execution/TxPool/GC-decommit knobs, and `.NET 11` GC (`DOTNET_gcServer`,
- * `DOTNET_GCDynamicAdaptationMode` / DATAS, `DOTNET_GCHeapHardLimit` in hex,
- * `DOTNET_GCConserveMemory`, `MALLOC_ARENA_MAX`) limits for the chosen memory
- * profile (`shared` or `dedicated`).
- *
- * Nethermind's runtimeconfig disables DATAS (`DynamicAdaptationMode=0`) and
- * enables Server GC across every core. Enabling DATAS, pairing it with
- * periodic LOH compaction/decommit, and keeping `DOTNET_GCHeapHardLimit` as a
- * safety ceiling rather than a tight chokepoint keeps RSS bounded without
- * triggering `System.OutOfMemoryException` crashes.
- */
-export function computeMemoryBudget(
-  profile: MemoryProfile | 'low-ram' = 'shared',
-): MemoryBudget {
+export class LineBuffer {
+  private partial = ''
+
+  push(chunk: Buffer | string): string[] {
+    const lines = (this.partial + chunk.toString()).split(/\r?\n/)
+    const tail = lines.pop() ?? ''
+    this.partial =
+      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
+    return lines.map((line) => line.replace(ANSI_RE, ''))
+  }
+}
+
+export const isHighRam = () => totalmem() >= HIGH_RAM_BYTES
+export const isPreferredRam = () => totalmem() >= PREFERRED_RAM_BYTES
+
+export function computeSyncThreads(cpuCount = availableParallelism()): number {
+  const cores = Math.max(1, cpuCount)
+  if (cores >= 8) return cores - 2
+  if (cores >= 4) return cores - 1
+  return cores
+}
+
+export function computeMemoryBudget(profile: 'shared' | 'dedicated') {
   const containerRamBytes = totalmem()
+  const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
   const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
 
   if (profile === 'dedicated') {
-    const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
     const gcCapBytes = roundMiB(
       Math.min(
         16 * GiB,
@@ -149,12 +149,9 @@ export function computeMemoryBudget(
     }
   }
 
-  // Default: 'shared' — balanced for 32 GB+ StartOS servers running Ethereum
-  // alongside other services (Bitcoin, Electrs/Fulcrum, Mempool, etc.).
-  const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
   const dotnetGcHardLimitBytes = roundMiB(preferred ? 6 * GiB : 4.5 * GiB)
   return {
-    profile: 'shared',
+    profile,
     containerRamBytes,
     dbSharedBlockCacheBytes: preferred ? 512 * MiB : 384 * MiB,
     dbStateRowCacheBytes: 128 * MiB,
@@ -177,10 +174,9 @@ export function computeMemoryBudget(
   }
 }
 
-export async function localDiskUsage(): Promise<{
-  total: number
-  available: number
-} | null> {
+type DiskUsage = { total: number; available: number }
+
+export async function localDiskUsage(): Promise<DiskUsage | null> {
   try {
     const stats = await statfs(sdk.volumes.chain.subpath(''))
     return {
@@ -192,9 +188,7 @@ export async function localDiskUsage(): Promise<{
   }
 }
 
-export function parseDfBytes(
-  stdout: string,
-): { total: number; available: number } | null {
+export function parseDfBytes(stdout: string): DiskUsage | null {
   const lines = stdout.trim().split('\n')
   if (lines.length < 2) return null
   const fields = lines[lines.length - 1].trim().split(/\s+/)
@@ -205,6 +199,9 @@ export function parseDfBytes(
     return null
   return { total, available }
 }
+
+export const usedPercent = ({ total, available }: DiskUsage) =>
+  Math.min(100, Math.max(0, Math.round(((total - available) / total) * 100)))
 
 export function formatStorageSize(bytes: number): string {
   const TiB = 1024 ** 4
@@ -231,16 +228,15 @@ export function formatAgeShort(seconds: number): string {
   return formatDuration(s * 1000)
 }
 
-const MAX_PARTIAL_CHARS = 8192
-const ANSI_RE = /\x1b\[[0-9;]*m/g
 const SNAP_PROGRESS_RE = /\|\s*Snap\s+([^:]+?):\s*\(\s*([\d.]+)\s*%\s*\)/i
 const PHASE_PROGRESS_RE =
   /\|\s*(Old Headers|Old Bodies|Old Receipts|Beacon Headers)\s+([\d,]+)\s*\/\s*([\d,]+)\s*\(\s*([\d.]+)\s*%\s*\)/i
 const CHANGING_SYNC_RE =
-  /Changing sync\s+.+?\s+to\s+(.+?)\s+at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)\s*\|\s*peer:\s*(\d+)\s*\|\s*state:\s*(\d+)/i
+  /Changing sync\s+.+?\s+to\s+.+?\s+at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)\s*\|\s*peer:\s*\d+\s*\|\s*state:\s*\d+/i
 const CLEARING_DB_RE =
   /Clearing database|Flat snap sync cannot resume a previous run/i
 const PROCESSED_BLOCK_RE = /\|\s*Processed\s+(\d+)\s*\|\s*([\d.]+)\s*ms/i
+const PHASE_ORDER = ['snap', 'old bodies', 'old receipts', 'old headers']
 
 type PhaseSample = {
   label: string
@@ -252,66 +248,26 @@ type PhaseSample = {
   firstAt: number
 }
 
-export type SyncSnapshot = {
-  phases: Array<{
-    key: string
-    label: string
-    percent: number
-    currentItems?: string
-    totalItems?: string
-    etaMs: number | null
-  }>
-  clearingDbSince: number | null
-  mode: string | null
-  pivot: number | null
-  header: number | null
-  target: number | null
-  state: number | null
-  lastBlockNumber: number | null
-  lastBlockMs: number | null
-  lastBlockAt: number | null
-}
-
-/**
- * Tracks live Nethermind sync progress lines (Snap, Old Headers, Old Bodies,
- * Old Receipts, Beacon Headers, DB clearing, pivot/header/target/state
- * transitions, and live block execution timings) from stdout so the health
- * check can report detailed progress even while `eth_syncing` reports
- * `currentBlock: 0x0`.
- */
 export class SyncProgressTracker {
+  private readonly lines = new LineBuffer()
   private readonly phases = new Map<string, PhaseSample>()
-  private partial = ''
   private clearingDbSince: number | null = null
-  private mode: string | null = null
   private pivot: number | null = null
   private header: number | null = null
   private target: number | null = null
-  private state: number | null = null
-  private lastBlockNumber: number | null = null
   private lastBlockMs: number | null = null
   private lastBlockAt: number | null = null
 
   feed(chunk: Buffer | string): void {
-    const text = this.partial + chunk.toString()
-    const lines = text.split(/\r?\n/)
-    const tail = lines.pop() ?? ''
-    this.partial =
-      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
     const now = Date.now()
-    for (const raw of lines) {
-      const line = raw.replace(ANSI_RE, '')
-      this.parseLine(line, now)
-    }
+    for (const line of this.lines.push(chunk)) this.parseLine(line, now)
   }
 
   private parseLine(line: string, now: number): void {
     const processed = PROCESSED_BLOCK_RE.exec(line)
     if (processed) {
-      const num = Number(processed[1])
       const ms = Number(processed[2])
-      if (Number.isSafeInteger(num) && Number.isFinite(ms)) {
-        this.lastBlockNumber = num
+      if (Number.isFinite(ms)) {
         this.lastBlockMs = ms
         this.lastBlockAt = now
       }
@@ -365,11 +321,9 @@ export class SyncProgressTracker {
 
     const changing = CHANGING_SYNC_RE.exec(line)
     if (changing) {
-      this.mode = changing[1].trim()
-      this.pivot = Number(changing[2])
-      this.header = Number(changing[3])
-      this.target = Number(changing[4])
-      this.state = Number(changing[6])
+      this.pivot = Number(changing[1])
+      this.header = Number(changing[2])
+      this.target = Number(changing[3])
     }
   }
 
@@ -400,475 +354,50 @@ export class SyncProgressTracker {
     this.clearingDbSince = null
   }
 
-  snapshot(maxAgeMs = 120_000): SyncSnapshot {
+  snapshot(maxAgeMs = 120_000) {
     const now = Date.now()
-    const active: SyncSnapshot['phases'] = []
+    const active: Array<{
+      key: string
+      label: string
+      percent: number
+      currentItems?: string
+      totalItems?: string
+      etaMs: number | null
+    }> = []
     for (const [key, entry] of this.phases) {
-      if (now - entry.updatedAt <= maxAgeMs) {
-        const elapsedMs = now - entry.firstAt
-        const deltaPct = entry.percent - entry.firstPercent
-        let etaMs: number | null = null
-        // Only estimate ETA once a phase has progressed smoothly for >=2 min.
-        if (elapsedMs >= 120_000 && deltaPct >= 0.3 && entry.percent < 99.9) {
-          const remainingPct = 100 - entry.percent
-          const est = (remainingPct / deltaPct) * elapsedMs
-          if (Number.isFinite(est) && est > 0 && est < 14 * 86_400_000) {
-            etaMs = est
-          }
-        }
-        active.push({
-          key,
-          label: entry.label,
-          percent: entry.percent,
-          currentItems: entry.currentItems,
-          totalItems: entry.totalItems,
-          etaMs,
-        })
-      } else {
+      if (now - entry.updatedAt > maxAgeMs) {
         this.phases.delete(key)
+        continue
       }
+      const elapsedMs = now - entry.firstAt
+      const deltaPct = entry.percent - entry.firstPercent
+      let etaMs: number | null = null
+      if (elapsedMs >= 120_000 && deltaPct >= 0.3 && entry.percent < 99.9) {
+        const est = ((100 - entry.percent) / deltaPct) * elapsedMs
+        if (Number.isFinite(est) && est > 0 && est < 14 * 86_400_000)
+          etaMs = est
+      }
+      active.push({
+        key,
+        label: entry.label,
+        percent: entry.percent,
+        currentItems: entry.currentItems,
+        totalItems: entry.totalItems,
+        etaMs,
+      })
     }
-    // Show Snap first, then Old Bodies/Receipts, then Old Headers.
     const order = (k: string) =>
-      k === 'snap'
-        ? 0
-        : k === 'old bodies'
-          ? 1
-          : k === 'old receipts'
-            ? 2
-            : k === 'old headers'
-              ? 3
-              : 4
+      PHASE_ORDER.includes(k) ? PHASE_ORDER.indexOf(k) : PHASE_ORDER.length
     active.sort((a, b) => order(a.key) - order(b.key))
     const freshBlock =
       this.lastBlockAt !== null && now - this.lastBlockAt <= 120_000
     return {
       phases: active,
       clearingDbSince: this.clearingDbSince,
-      mode: this.mode,
       pivot: this.pivot,
       header: this.header,
       target: this.target,
-      state: this.state,
-      lastBlockNumber: freshBlock ? this.lastBlockNumber : null,
       lastBlockMs: freshBlock ? this.lastBlockMs : null,
-      lastBlockAt: freshBlock ? this.lastBlockAt : null,
     }
-  }
-}
-
-export type LogIssueKind =
-  | 'oom'
-  | 'oom-heap'
-  | 'storage-error'
-  | 'jwt-auth'
-  | 'clock-skew'
-  | 'consensus-silent'
-  | 'snap-restarted'
-  | 'recovered-restart'
-  | 'error-burst'
-
-export type LogIssue = {
-  kind: LogIssueKind
-  severity: 'critical' | 'warning'
-  count: number
-  lastAt: number
-  snippet: string
-}
-
-export type LogHealthSnapshot = {
-  topIssue: LogIssue | null
-  minorWarnings15m: number
-}
-
-export type PersistedDiagnostics = {
-  startedAt: string
-  updatedAt: string
-  status: 'clean' | 'warning' | 'failure'
-  linesScanned: number
-  benignIgnored: number
-  minorWarnings15m: number
-  categories: Record<LogIssueKind, { total: number; lastSeen: string | null }>
-  recentLines: Array<{ time: string; kind: LogIssueKind; line: string }>
-  throttle?: {
-    mode: string
-    level: number
-    cpuList: string
-    allowedCores: number
-    totalCores: number
-    critical: boolean
-  }
-  hostMemory?: {
-    totalBytes: number
-    availableBytes: number
-    usedPct: number
-    nethermindRssBytes: number | null
-  }
-}
-
-export const DIAGNOSTICS_PATH = '/tmp/nethermind-diagnostics.json'
-
-// Known benign log weather during normal Ethereum sync/peering that should
-// never alarm a non-technical user.
-const BENIGN_LOG_PATTERNS: RegExp[] = [
-  /Snap - storage range of account .+ came back empty \d+ times in a row/i,
-  /Re-verifying the account at the current pivot instead of retrying/i,
-  /Connection reset by peer|Broken pipe|The remote party closed/i,
-]
-
-const ERROR_ANSI_RE = /^\x1b\[(?:91|31)m/
-const WARN_ANSI_RE = /^\x1b\[(?:93|33)m/
-const EXPLICIT_ERROR_RE = /\|\s*(?:ERROR|FATAL)\s*\||Unhandled exception/i
-const EXPLICIT_WARN_RE = /\|\s*WARN\s*\|/i
-const EXPLICIT_FATAL_RE = /\|\s*FATAL\s*\||Unhandled exception/i
-const TIMESTAMP_PREFIX_RE = /^\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2}:\d{2}\s*\|/
-const STACK_CONTINUATION_RE =
-  /^(?:\s+at\s+|\s*--->\s*|\s+---\s+End of inner exception)/
-
-const CRITICAL_TTL_MS = 60 * 60_000
-const WARNING_TTL_MS = 15 * 60_000
-const MAX_RECENT_LINES = 20
-
-const ALL_LOG_KINDS: readonly LogIssueKind[] = [
-  'oom',
-  'oom-heap',
-  'storage-error',
-  'jwt-auth',
-  'clock-skew',
-  'consensus-silent',
-  'snap-restarted',
-  'recovered-restart',
-  'error-burst',
-]
-
-/**
- * Scans Nethermind's live stdout/stderr stream in real time, filtering out
- * normal P2P/snap-sync weather and translating actionable errors/warnings
- * into plain-English health status and rate-limited StartOS notifications.
- */
-export class LogMonitor {
-  private partial = ''
-  private readonly startedAt = new Date().toISOString()
-  private bootCount = 0
-  private linesScanned = 0
-  private benignIgnored = 0
-  private readonly issues = new Map<LogIssueKind, LogIssue>()
-  private readonly categoryTotals = new Map<
-    LogIssueKind,
-    { total: number; lastSeen: string | null }
-  >()
-  private readonly recentLines: Array<{
-    time: string
-    kind: LogIssueKind
-    line: string
-  }> = []
-  private readonly errorTimestamps: number[] = []
-  private readonly minorWarnTimestamps: number[] = []
-  private lastErrorSnippet = ''
-  private waitingForkchoiceSince: number | null = null
-  private lastNotifiedAt = new Map<LogIssueKind, number>()
-  private inErrorBlock = false
-  private lastPersistedAt = 0
-
-  constructor(
-    private readonly onNotify?: (issue: LogIssue) => void,
-    private readonly isHostLowRam?: () => boolean,
-  ) {
-    for (const kind of ALL_LOG_KINDS) {
-      this.categoryTotals.set(kind, { total: 0, lastSeen: null })
-    }
-  }
-
-  feed(chunk: Buffer | string): void {
-    const text = this.partial + chunk.toString()
-    const lines = text.split(/\r?\n/)
-    const tail = lines.pop() ?? ''
-    this.partial =
-      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
-    const now = Date.now()
-    for (const raw of lines) {
-      if (raw.trim().length > 0) this.inspectLine(raw, now)
-    }
-  }
-
-  private inspectLine(raw: string, now: number): void {
-    this.linesScanned++
-    const isAnsiError = ERROR_ANSI_RE.test(raw)
-    const isAnsiWarn = WARN_ANSI_RE.test(raw)
-    const stripped = raw.replace(ANSI_RE, '')
-    const clean = stripped.trim()
-    if (!clean) return
-
-    const hasTimestamp = TIMESTAMP_PREFIX_RE.test(clean)
-    const isContinuation =
-      this.inErrorBlock &&
-      !hasTimestamp &&
-      (STACK_CONTINUATION_RE.test(stripped) || /^\s+/.test(stripped))
-
-    if (hasTimestamp) {
-      this.inErrorBlock = false
-    }
-
-    // Clear stale active failures when Nethermind boots a fresh process after
-    // an unexpected crash-restart, while preserving historical diagnostics.
-    if (/Nethermind\s+is starting up/i.test(clean)) {
-      this.bootCount++
-      if (this.bootCount > 1) {
-        const hadCritical = [...this.issues.values()].some(
-          (i) => i.severity === 'critical',
-        )
-        this.issues.clear()
-        this.errorTimestamps.length = 0
-        this.waitingForkchoiceSince = null
-        this.inErrorBlock = false
-        if (hadCritical) {
-          this.recordIssue('recovered-restart', 'warning', clean, now, false)
-        }
-      }
-      return
-    }
-
-    // Clear consensus-silent immediately when ForkChoice resumes.
-    if (/Received ForkChoice/i.test(clean)) {
-      this.waitingForkchoiceSince = null
-      this.issues.delete('consensus-silent')
-      return
-    }
-
-    if (/Waiting for Forkchoice message from Consensus Layer/i.test(clean)) {
-      if (this.waitingForkchoiceSince === null)
-        this.waitingForkchoiceSince = now
-      if (now - this.waitingForkchoiceSince >= 120_000) {
-        this.recordIssue('consensus-silent', 'warning', clean, now, false)
-      }
-      return
-    }
-
-    if (/Flat snap sync cannot resume a previous run/i.test(clean)) {
-      this.recordIssue('snap-restarted', 'warning', clean, now, false)
-      return
-    }
-
-    if (BENIGN_LOG_PATTERNS.some((re) => re.test(clean))) {
-      this.benignIgnored++
-      if (isAnsiWarn || EXPLICIT_WARN_RE.test(clean))
-        this.minorWarnTimestamps.push(now)
-      return
-    }
-
-    const isError =
-      isAnsiError || EXPLICIT_ERROR_RE.test(clean) || isContinuation
-    const isWarn = isAnsiWarn || EXPLICIT_WARN_RE.test(clean)
-    const isWarnOrError = isError || isWarn
-    if (isAnsiError || EXPLICIT_ERROR_RE.test(clean)) {
-      this.inErrorBlock = true
-    }
-
-    const isClrFatalOom = /^Out of memory\.?$/i.test(clean)
-    const isManagedOom = isClrFatalOom || /OutOfMemoryException/i.test(clean)
-    const isNativeOom = /Cannot allocate memory|\bOOM\b|std::bad_alloc/i.test(
-      clean,
-    )
-    if (isClrFatalOom || (isWarnOrError && (isManagedOom || isNativeOom))) {
-      const hostLowRam = this.isHostLowRam ? this.isHostLowRam() : true
-      const kind: LogIssueKind =
-        isManagedOom && !isNativeOom && !hostLowRam ? 'oom-heap' : 'oom'
-      this.recordIssue(kind, 'critical', clean, now, true)
-      return
-    }
-
-    if (
-      isWarnOrError &&
-      /No space left on device|RocksDbException|Corruption:|IOException.*(?:disk|space|read|write)/i.test(
-        clean,
-      )
-    ) {
-      this.recordIssue('storage-error', 'critical', clean, now, true)
-      return
-    }
-
-    if (
-      isWarnOrError &&
-      /(?:JWT|authentication|Engine).*(?:invalid|failed|mismatch|expired|unauthorized|rejected|401)/i.test(
-        clean,
-      )
-    ) {
-      this.recordIssue('jwt-auth', 'critical', clean, now, true)
-      return
-    }
-
-    if (
-      isWarnOrError &&
-      /clock.*skew|system time.*(?:incorrect|drift|skew)|timestamp.*in the future/i.test(
-        clean,
-      )
-    ) {
-      this.recordIssue('clock-skew', 'critical', clean, now, true)
-      return
-    }
-
-    const isFatal = EXPLICIT_FATAL_RE.test(clean)
-    // Only count primary error lines (not stack-trace continuation lines) toward error bursts.
-    if ((isAnsiError || EXPLICIT_ERROR_RE.test(clean)) && !isContinuation) {
-      this.errorTimestamps.push(now)
-      this.pruneOld(this.errorTimestamps, now, WARNING_TTL_MS)
-      this.lastErrorSnippet = this.trimSnippet(clean)
-      if (isFatal || this.errorTimestamps.length >= 3) {
-        this.recordIssue(
-          'error-burst',
-          'critical',
-          this.lastErrorSnippet,
-          now,
-          isFatal,
-          this.errorTimestamps.length,
-        )
-      }
-      return
-    }
-
-    if (isWarn && !isContinuation) {
-      this.minorWarnTimestamps.push(now)
-    }
-  }
-
-  private trimSnippet(line: string): string {
-    // Strip leading "24 Nov 14:36:52 | " timestamp prefix for readability.
-    const stripped = line.replace(
-      /^\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2}:\d{2}\s*\|\s*/,
-      '',
-    )
-    return stripped.length > 100 ? `${stripped.slice(0, 97)}...` : stripped
-  }
-
-  private recordIssue(
-    kind: LogIssueKind,
-    severity: 'critical' | 'warning',
-    rawLine: string,
-    now: number,
-    shouldNotify: boolean,
-    explicitCount?: number,
-  ): void {
-    const prev = this.issues.get(kind)
-    const snippet = this.trimSnippet(rawLine)
-    const issue: LogIssue = {
-      kind,
-      severity,
-      count: explicitCount ?? (prev ? prev.count + 1 : 1),
-      lastAt: now,
-      snippet,
-    }
-    this.issues.set(kind, issue)
-
-    const iso = new Date(now).toISOString()
-    const stats = this.categoryTotals.get(kind) ?? { total: 0, lastSeen: null }
-    stats.total += 1
-    stats.lastSeen = iso
-    this.categoryTotals.set(kind, stats)
-
-    this.recentLines.push({ time: iso, kind, line: snippet })
-    if (this.recentLines.length > MAX_RECENT_LINES) {
-      this.recentLines.shift()
-    }
-
-    if (shouldNotify && this.onNotify) {
-      const lastNotified = this.lastNotifiedAt.get(kind) ?? 0
-      // Rate-limit StartOS notifications to at most once every 6 hours per category.
-      if (now - lastNotified >= 6 * 60 * 60_000) {
-        this.lastNotifiedAt.set(kind, now)
-        this.onNotify(issue)
-      }
-    }
-  }
-
-  private pruneOld(list: number[], now: number, ttlMs: number): void {
-    while (list.length > 0 && now - list[0] > ttlMs) list.shift()
-  }
-
-  snapshot(): LogHealthSnapshot {
-    const now = Date.now()
-    this.pruneOld(this.errorTimestamps, now, WARNING_TTL_MS)
-    this.pruneOld(this.minorWarnTimestamps, now, WARNING_TTL_MS)
-
-    let topIssue: LogIssue | null = null
-    for (const [kind, issue] of this.issues) {
-      const ttl =
-        issue.severity === 'critical' ? CRITICAL_TTL_MS : WARNING_TTL_MS
-      if (now - issue.lastAt > ttl) {
-        this.issues.delete(kind)
-        continue
-      }
-      if (
-        !topIssue ||
-        (issue.severity === 'critical' && topIssue.severity !== 'critical') ||
-        (issue.severity === topIssue.severity && issue.lastAt > topIssue.lastAt)
-      ) {
-        topIssue = issue
-      }
-    }
-
-    return {
-      topIssue,
-      minorWarnings15m: this.minorWarnTimestamps.length,
-    }
-  }
-
-  buildDiagnostics(
-    throttle?: PersistedDiagnostics['throttle'],
-    hostMemory?: PersistedDiagnostics['hostMemory'],
-  ): PersistedDiagnostics {
-    const snap = this.snapshot()
-    const status: PersistedDiagnostics['status'] = !snap.topIssue
-      ? 'clean'
-      : snap.topIssue.severity === 'critical'
-        ? 'failure'
-        : 'warning'
-    const categories = {} as PersistedDiagnostics['categories']
-    for (const kind of ALL_LOG_KINDS) {
-      const entry = this.categoryTotals.get(kind)
-      categories[kind] = {
-        total: entry?.total ?? 0,
-        lastSeen: entry?.lastSeen ?? null,
-      }
-    }
-    return {
-      startedAt: this.startedAt,
-      updatedAt: new Date().toISOString(),
-      status,
-      linesScanned: this.linesScanned,
-      benignIgnored: this.benignIgnored,
-      minorWarnings15m: snap.minorWarnings15m,
-      categories,
-      recentLines: [...this.recentLines],
-      throttle,
-      hostMemory,
-    }
-  }
-
-  async persistDiagnostics(
-    throttle?: PersistedDiagnostics['throttle'],
-    force = false,
-    hostMemory?: PersistedDiagnostics['hostMemory'],
-  ): Promise<void> {
-    const now = Date.now()
-    if (!force && now - this.lastPersistedAt < 60_000) return
-    this.lastPersistedAt = now
-    try {
-      await writeFile(
-        DIAGNOSTICS_PATH,
-        JSON.stringify(this.buildDiagnostics(throttle, hostMemory)),
-        'utf8',
-      )
-    } catch {
-      // Ephemeral diagnostics file is best-effort only.
-    }
-  }
-}
-
-export async function readPersistedDiagnostics(): Promise<PersistedDiagnostics | null> {
-  try {
-    const raw = await readFile(DIAGNOSTICS_PATH, 'utf8')
-    return JSON.parse(raw) as PersistedDiagnostics
-  } catch {
-    return null
   }
 }
