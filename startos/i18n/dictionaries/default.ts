@@ -77,8 +77,8 @@ const dict = {
   'Outbound only on port ${port}. Enable a public IP on Peer Network for inbound peers.': 73,
   'Inbound Peer Network gateway does not match Outbound Gateway. Finish switching both to the same gateway.': 74,
   'Advertising ${advertised} instead of ${expected}. Restart Nethermind to apply the new gateway.': 75,
-  'Inbound and outbound ready on ${ip}:${port}; ${count} other public address(es) enabled': 76,
-  'Inbound and outbound ready on ${ip}:${port}': 77,
+  'Inbound and outbound gateways match for ${endpoint}; ${count} other public address(es) enabled': 76,
+  'Inbound and outbound gateways match for ${endpoint}': 77,
   Peers: 78,
   '0 / ${max} peers — searching for peers': 79,
   '${total} / ${max} (inbound: ${inbound}, outbound: ${outbound} — low peer count)': 80,
@@ -152,6 +152,7 @@ const dict = {
   Txs: 148,
   Full: 149,
   'Base Fee': 150,
+  'The StartOS data drive has only ${total} of total capacity; the chosen history needs at least ${need}. Choose less history or select a larger shared volume.': 151,
 } as const
 
 export type I18nKey = keyof typeof dict

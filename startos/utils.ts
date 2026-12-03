@@ -1,4 +1,5 @@
 import { statfs } from 'node:fs/promises'
+import { isIPv6 } from 'node:net'
 import { availableParallelism, totalmem } from 'node:os'
 import { T } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
@@ -31,6 +32,9 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g
 
 export const adminRpcPort = (executionPort: number) =>
   executionPort === 8546 ? 8547 : 8546
+
+export const formatHostPort = (host: string, port: number | string) =>
+  `${isIPv6(host) ? `[${host}]` : host}:${port}`
 
 export function storageReady(
   selected: string | null | undefined,

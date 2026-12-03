@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { z } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
-import { LineBuffer, asObject } from './utils'
+import { LineBuffer, asObject, formatHostPort } from './utils'
 
 const SESSION_STATS_PATH = '/tmp/nethermind-session-stats.json'
 
@@ -155,11 +155,11 @@ function normalizeOsArch(raw: string): string {
 
 // devp2p client name, e.g. `Geth/v1.15.5-stable-abc/linux-amd64/go1.23.4`
 export function parseClientInfo(name: unknown) {
-  if (typeof name !== 'string' || !name.trim()) {
+  if (typeof name !== 'string') {
     return { family: 'Unknown', version: '—', osArch: '—' }
   }
   const parts = name
-    .trim()
+    .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
     .split('/')
     .map((p) => p.trim())
     .filter(Boolean)
@@ -204,7 +204,7 @@ export function parsePeerAddress(
 
   for (const addr of candidates) {
     const v6 = /^\[([^\]]+)\]:(\d+)$/.exec(addr)
-    if (v6) return `${v6[1].replace(/^::ffff:/i, '')}:${v6[2]}`
+    if (v6) return formatHostPort(v6[1].replace(/^::ffff:/i, ''), v6[2])
     if (/^[^:]+:\d+$/.test(addr)) return addr
   }
   return '—'
@@ -260,16 +260,15 @@ export function renderSparkline(values: readonly number[]): string {
 }
 
 export function decodeBuilder(extraDataHex: unknown): string {
-  if (typeof extraDataHex !== 'string' || !/^0x[0-9a-f]*$/i.test(extraDataHex))
+  if (
+    typeof extraDataHex !== 'string' ||
+    !/^0x(?:[0-9a-f]{2})+$/i.test(extraDataHex)
+  )
     return i18n('Unlabeled')
-  const hex = extraDataHex.slice(2)
-  if (hex.length === 0) return i18n('Unlabeled')
-  const bytes = Buffer.from(hex, 'hex')
-  const printable = bytes
-    .toString('utf8')
-    .replace(/[^\x20-\x7e]/g, '')
-    .trim()
-  if (printable.length * 2 < bytes.length) return i18n('Unlabeled')
+  const text = Buffer.from(extraDataHex.slice(2), 'hex').toString('latin1')
+  if (/[^\x20-\x7e]/.test(text)) return i18n('Unlabeled')
+  const printable = text.trim()
+  if (!printable) return i18n('Unlabeled')
 
   if (/titan/i.test(printable)) return 'Titan'
   if (/buildernet/i.test(printable)) return 'BuilderNet'

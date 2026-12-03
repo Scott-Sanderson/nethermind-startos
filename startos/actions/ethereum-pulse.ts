@@ -281,7 +281,11 @@ export const ethereumPulse = sdk.Action.withoutInput(
     const topBuilders = [...builderCounts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 5)
-      .map(([name, count]) => `${name} (${count})`)
+      .map(([name, count]) => {
+        // Block builder labels are chain data, not Markdown.
+        const fence = '`'.repeat(1 + (name.match(/`/g)?.length ?? 0))
+        return `${fence} ${name} ${fence} (${count})`
+      })
       .join(' • ')
 
     md.push(

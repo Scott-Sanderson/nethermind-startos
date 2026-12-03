@@ -32,7 +32,7 @@ Copy the **Wallet RPC** address into your wallet as a custom Ethereum Mainnet ne
 
 ### Peer connections
 
-Nethermind finds outbound peers on its own. To also accept inbound peers, which helps the network, enable a public IP on **Peer Network** and forward its TCP and UDP port on your router if you use your home connection. If the port you choose clashes with another node on your network, change **Execution peer port** in **Settings**.
+Nethermind finds outbound peers on its own. To also accept inbound peers, which helps the network, enable a public IP on **Peer Network** and forward its TCP and UDP port on your router if you use your home connection. If the port you choose clashes with another node on your network, change **Execution peer port** in **Settings**. After changing it, re-enable any public address you use on **Peer Network** and update the router's forward if you use one.
 
 If you publish **Peer Network** through a tunnel such as StartTunnel to keep your home IP private, send Nethermind's outbound traffic through that tunnel too; otherwise the Ethereum peers Nethermind connects to will see your home IP. If you use a tunnel only because your router cannot forward ports, there is nothing to change.
 

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { sdk } from './sdk'
 import { i18n } from './i18n'
 import { storeJson } from './fileModels/store.json'
@@ -15,6 +16,7 @@ import {
   computeSyncThreads,
   formatAgeShort,
   formatDuration,
+  formatHostPort,
   formatStorageSize,
   localDiskUsage,
   parseDfBytes,
@@ -152,6 +154,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
     let syncConsecutiveErrors = 0
     let peersConsecutiveErrors = 0
     let diskCritical = false
+    let firstDiskFailureAt: number | undefined
     let lastDisk: {
       result: { result: 'success' | 'failure'; message: string }
       at: number
@@ -491,12 +494,18 @@ export const main = sdk.setupMain(async ({ effects }) =>
               .getOwn(effects, PEER_HOST_ID, (host) => {
                 const binding = host?.bindings[config.executionPort]
                 if (!binding) return null
-                const enabledPublicIps = binding.addresses.effective
-                  .filter((a) => a.public && a.metadata.kind === 'ipv4')
-                  .map((a) => a.hostname)
+                const enabledPublicIps = new Set(
+                  binding.addresses.effective
+                    .filter(
+                      ({ public: isPublic, metadata }) =>
+                        isPublic &&
+                        (metadata.kind === 'ipv4' || metadata.kind === 'ipv6'),
+                    )
+                    .map((a) => a.hostname),
+                )
                 return {
                   assignedPort: binding.net.assignedPort ?? null,
-                  enabledPublicIps: [...new Set(enabledPublicIps)],
+                  enabledPublicIps,
                 }
               })
               .once()
@@ -520,7 +529,8 @@ export const main = sdk.setupMain(async ({ effects }) =>
                 ),
               }
 
-            if (peerInfo.enabledPublicIps.length === 0)
+            const enabled = peerInfo.enabledPublicIps
+            if (enabled.size === 0)
               return {
                 result: 'success',
                 message: i18n(
@@ -529,13 +539,23 @@ export const main = sdk.setupMain(async ({ effects }) =>
                 ),
               }
 
+            const nodeInfo = await rpc('admin_nodeInfo', [], adminPort)
+              .then(asObject)
+              .catch(() => null)
+            const advertisedIp =
+              typeof nodeInfo?.ip === 'string' ? nodeInfo.ip : ''
+            const advertisedFamily = isIP(advertisedIp)
+            const candidates = [...enabled]
+            if (advertisedFamily && !enabled.has(advertisedIp))
+              candidates.push(advertisedIp)
             const gw = await sdk.host.getAddressGateways(
               effects,
               PEER_HOST_ID,
-              peerInfo.enabledPublicIps,
+              candidates,
             )
             const matchingOutbound = gw.addresses.filter(
-              (entry) => entry.gateway === gw.outbound,
+              (entry) =>
+                enabled.has(entry.address) && entry.gateway === gw.outbound,
             )
 
             if (matchingOutbound.length === 0)
@@ -547,51 +567,35 @@ export const main = sdk.setupMain(async ({ effects }) =>
                 ),
               }
 
-            try {
-              const nodeInfo = asObject(
-                await rpc('admin_nodeInfo', [], adminPort),
-              )
-              const advertisedIp =
-                typeof nodeInfo?.ip === 'string' && nodeInfo.ip.length > 0
-                  ? nodeInfo.ip
-                  : null
-              if (
-                advertisedIp &&
-                !matchingOutbound.some(
-                  (entry) => entry.address === advertisedIp,
-                )
-              ) {
-                return {
-                  result: 'loading',
-                  message: i18n(
-                    'Advertising ${advertised} instead of ${expected}. Restart Nethermind to apply the new gateway.',
-                    {
-                      advertised: advertisedIp,
-                      expected: matchingOutbound[0].address,
-                    },
-                  ),
-                }
+            // Node info exposes only the primary advertised IP.
+            const sameFamily = matchingOutbound.find(
+              (entry) => isIP(entry.address) === advertisedFamily,
+            )
+            const advertisedGateway = gw.addresses.find(
+              (entry) => entry.address === advertisedIp,
+            )?.gateway
+            if (sameFamily && advertisedGateway !== gw.outbound) {
+              return {
+                result: 'loading',
+                message: i18n(
+                  'Advertising ${advertised} instead of ${expected}. Restart Nethermind to apply the new gateway.',
+                  { advertised: advertisedIp, expected: sameFamily.address },
+                ),
               }
-            } catch {}
+            }
 
-            const activeIp = matchingOutbound[0].address
-            const otherCount = peerInfo.enabledPublicIps.filter(
-              (ip) => ip !== activeIp,
-            ).length
+            const active = matchingOutbound[0].address
+            const endpoint = formatHostPort(active, config.executionPort)
+            const otherCount = enabled.size - 1
             return {
               result: 'success',
               message: otherCount
                 ? i18n(
-                    'Inbound and outbound ready on ${ip}:${port}; ${count} other public address(es) enabled',
-                    {
-                      ip: activeIp,
-                      port: String(config.executionPort),
-                      count: String(otherCount),
-                    },
+                    'Inbound and outbound gateways match for ${endpoint}; ${count} other public address(es) enabled',
+                    { endpoint, count: String(otherCount) },
                   )
-                : i18n('Inbound and outbound ready on ${ip}:${port}', {
-                    ip: activeIp,
-                    port: String(config.executionPort),
+                : i18n('Inbound and outbound gateways match for ${endpoint}', {
+                    endpoint,
                   }),
             }
           },
@@ -738,13 +742,16 @@ export const main = sdk.setupMain(async ({ effects }) =>
               lastDisk = { result, at: Date.now() }
               return result
             } catch {
-              if (!lastDisk)
-                return {
-                  result: 'loading',
-                  message: i18n('Checking disk space'),
-                }
-              const staleMs = Date.now() - lastDisk.at
-              if (staleMs < DISK_STALE_MS) return lastDisk.result
+              const now = Date.now()
+              const staleSince = lastDisk?.at ?? (firstDiskFailureAt ??= now)
+              const staleMs = now - staleSince
+              if (staleMs < DISK_STALE_MS)
+                return (
+                  lastDisk?.result ?? {
+                    result: 'loading',
+                    message: i18n('Checking disk space'),
+                  }
+                )
               return {
                 result: 'failure',
                 message: i18n(

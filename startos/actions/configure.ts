@@ -7,6 +7,7 @@ import {
   ENGINE_API_PORT,
   FULL_HISTORY_MIN_BYTES,
   LOCAL_STORAGE_ID,
+  PEER_HOST_ID,
   POST_MERGE_MIN_BYTES,
   ROLLING_MIN_BYTES,
   WALLET_RPC_PORT,
@@ -14,6 +15,7 @@ import {
   isHighRam,
   isPreferredRam,
   localDiskUsage,
+  storageReady,
 } from '../utils'
 
 const { InputSpec, Value } = sdk
@@ -176,6 +178,7 @@ export const configure = sdk.Action.withInput(
         ),
       )
 
+    const previous = await storeJson.read().once()
     if (input.storage === LOCAL_STORAGE_ID) {
       const disk = await localDiskUsage()
       const need =
@@ -184,9 +187,20 @@ export const configure = sdk.Action.withInput(
           : input.history === 'post-merge'
             ? POST_MERGE_MIN_BYTES
             : ROLLING_MIN_BYTES
-      const previousStorage = await storeJson.read((s) => s.storage).once()
+      if (disk && disk.total < need) {
+        throw new Error(
+          i18n(
+            'The StartOS data drive has only ${total} of total capacity; the chosen history needs at least ${need}. Choose less history or select a larger shared volume.',
+            {
+              total: formatStorageSize(disk.total),
+              need: formatStorageSize(need),
+            },
+          ),
+        )
+      }
+      // Existing chain data counts toward the history’s capacity requirement.
       if (
-        previousStorage !== LOCAL_STORAGE_ID &&
+        previous?.storage !== LOCAL_STORAGE_ID &&
         disk &&
         disk.available < need
       ) {
@@ -200,14 +214,12 @@ export const configure = sdk.Action.withInput(
           ),
         )
       }
-    } else {
-      const grant = (await sdk.getSharedVolumes(effects).once()).find(
-        (v) => v.id === input.storage,
+    } else if (
+      !storageReady(input.storage, await sdk.getSharedVolumes(effects).once())
+    ) {
+      throw new Error(
+        i18n('Grant read/write access to an available volume and try again.'),
       )
-      if (!grant || grant.readonly || grant.availability === 'unavailable')
-        throw new Error(
-          i18n('Grant read/write access to an available volume and try again.'),
-        )
     }
 
     if ([WALLET_RPC_PORT, ENGINE_API_PORT].includes(input.executionPort))
@@ -224,5 +236,10 @@ export const configure = sdk.Action.withInput(
       executionPort: input.executionPort,
       executionPeers: input.executionPeers,
     })
+
+    const previousPort = previous?.executionPort ?? DEFAULT_P2P_PORT
+    if (previousPort !== input.executionPort) {
+      await sdk.MultiHost.of(effects, PEER_HOST_ID).retirePort(previousPort)
+    }
   },
 )

@@ -78,8 +78,8 @@ export default {
     '73': 'Solo saliente en el puerto ${port}. Active una IP pública en Red de pares para aceptar pares entrantes.',
     '74': 'La pasarela entrante de Red de pares no coincide con la pasarela saliente. Termine de cambiar ambas a la misma pasarela.',
     '75': 'Anunciando ${advertised} en lugar de ${expected}. Reinicie Nethermind para aplicar la nueva pasarela.',
-    '76': 'Entrante y saliente listos en ${ip}:${port}; ${count} otra(s) dirección(es) pública(s) activada(s)',
-    '77': 'Entrante y saliente listos en ${ip}:${port}',
+    '76': 'Las pasarelas entrante y saliente coinciden para ${endpoint}; hay otras ${count} direcciones públicas activadas',
+    '77': 'Las pasarelas entrante y saliente coinciden para ${endpoint}',
     '78': 'Pares',
     '79': '0 / ${max} pares — buscando pares',
     '80': '${total} / ${max} (entrantes: ${inbound}, salientes: ${outbound} — pocos pares)',
@@ -165,6 +165,8 @@ export default {
     '148': 'Txs',
     '149': 'Lleno',
     '150': 'Tarifa base',
+    '151':
+      'La unidad de datos de StartOS solo tiene ${total} de capacidad total; el historial elegido necesita al menos ${need}. Elija un historial más corto o seleccione un volumen compartido más grande.',
   },
   de_DE: {
     '0': 'Wallet-RPC',
@@ -243,8 +245,8 @@ export default {
     '73': 'Nur ausgehend auf Port ${port}. Aktivieren Sie eine öffentliche IP unter Peer-Netzwerk für eingehende Peers.',
     '74': 'Das eingehende Gateway für Peer-Netzwerk stimmt nicht mit dem ausgehenden Gateway überein. Stellen Sie beide auf dasselbe Gateway um.',
     '75': 'Angekündigt wird ${advertised} statt ${expected}. Starten Sie Nethermind neu, um das neue Gateway zu übernehmen.',
-    '76': 'Eingehend und ausgehend bereit auf ${ip}:${port}; ${count} weitere öffentliche Adresse(n) aktiviert',
-    '77': 'Eingehend und ausgehend bereit auf ${ip}:${port}',
+    '76': 'Ein- und ausgehendes Gateway stimmen für ${endpoint} überein; ${count} weitere öffentliche Adresse(n) aktiviert',
+    '77': 'Ein- und ausgehendes Gateway stimmen für ${endpoint} überein',
     '78': 'Peers',
     '79': '0 / ${max} Peers — suche nach Peers',
     '80': '${total} / ${max} (eingehend: ${inbound}, ausgehend: ${outbound} — wenige Peers)',
@@ -331,6 +333,8 @@ export default {
     '148': 'Txs',
     '149': 'Voll',
     '150': 'Basisgebühr',
+    '151':
+      'Das StartOS-Datenlaufwerk hat nur ${total} Gesamtkapazität; der gewählte Verlauf benötigt mindestens ${need}. Wählen Sie einen kürzeren Verlauf oder ein größeres freigegebenes Volume.',
   },
   pl_PL: {
     '0': 'Wallet RPC',
@@ -409,8 +413,8 @@ export default {
     '73': 'Tylko ruch wychodzący na porcie ${port}. Włącz publiczny adres IP w Sieci peerów dla połączeń przychodzących.',
     '74': 'Brama przychodząca Sieci peerów nie zgadza się z bramą wychodzącą. Przełącz obie na tę samą bramę.',
     '75': 'Rozgłaszany adres to ${advertised} zamiast ${expected}. Zrestartuj Nethermind, aby zastosować nową bramę.',
-    '76': 'Ruch przychodzący i wychodzący gotowy na ${ip}:${port}; włączono ${count} inny(ch) publiczny(ch) adres(ów)',
-    '77': 'Ruch przychodzący i wychodzący gotowy na ${ip}:${port}',
+    '76': 'Bramy przychodząca i wychodząca są zgodne dla ${endpoint}; liczba pozostałych włączonych adresów publicznych: ${count}',
+    '77': 'Bramy przychodząca i wychodząca są zgodne dla ${endpoint}',
     '78': 'Peery',
     '79': '0 / ${max} peerów — wyszukiwanie peerów',
     '80': '${total} / ${max} (przychodzące: ${inbound}, wychodzące: ${outbound} — mało peerów)',
@@ -496,6 +500,8 @@ export default {
     '148': 'Txs',
     '149': 'Zapeł.',
     '150': 'Opłata bazowa',
+    '151':
+      'Dysk danych StartOS ma tylko ${total} całkowitej pojemności; wybrana historia wymaga co najmniej ${need}. Wybierz krótszą historię lub większy wolumen współdzielony.',
   },
   fr_FR: {
     '0': 'RPC de portefeuille',
@@ -574,8 +580,8 @@ export default {
     '73': 'Sortant uniquement sur le port ${port}. Activez une IP publique sur Réseau de pairs pour les pairs entrants.',
     '74': 'La passerelle entrante de Réseau de pairs ne correspond pas à la passerelle sortante. Basculez les deux sur la même passerelle.',
     '75': 'Annonce ${advertised} au lieu de ${expected}. Redémarrez Nethermind pour appliquer la nouvelle passerelle.',
-    '76': 'Entrant et sortant prêts sur ${ip}:${port} ; ${count} autre(s) adresse(s) publique(s) activée(s)',
-    '77': 'Entrant et sortant prêts sur ${ip}:${port}',
+    '76': 'Les passerelles entrante et sortante correspondent pour ${endpoint} ; ${count} autre(s) adresse(s) publique(s) activée(s)',
+    '77': 'Les passerelles entrante et sortante correspondent pour ${endpoint}',
     '78': 'Pairs',
     '79': '0 / ${max} pairs — recherche de pairs',
     '80': '${total} / ${max} (entrants : ${inbound}, sortants : ${outbound} — peu de pairs)',
@@ -662,5 +668,7 @@ export default {
     '148': 'Txs',
     '149': 'Rempli',
     '150': 'Frais de base',
+    '151':
+      'Le disque de données StartOS a une capacité totale de seulement ${total} ; l’historique choisi nécessite au moins ${need}. Choisissez un historique plus court ou un volume partagé plus grand.',
   },
 } satisfies Record<string, LangDict>
