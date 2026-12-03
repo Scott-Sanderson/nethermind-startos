@@ -15,9 +15,11 @@ const MiB = 1024 ** 2
 const GiB = 1024 ** 3
 
 // StartOS caps service-container RAM 1 GiB below host MemTotal, and iGPU
-// carve-outs reduce it further — a 16 GB host reports ~14.6 GiB here.
-export const LOW_RAM_BYTES = 12 * GiB
+// carve-outs reduce it further — a 32 GB host reports ~29 GiB here, while a
+// legacy 16 GB host reports ~14.6 GiB.
+export const LOW_RAM_BYTES = 20 * GiB
 export const HIGH_RAM_BYTES = 24 * GiB
+export const PREFERRED_RAM_BYTES = 48 * GiB
 
 // Mainnet disk capacity thresholds (bytes), based on Nethermind's documented
 // database sizes plus headroom for growth and state pruning.
@@ -63,6 +65,12 @@ export type MemoryBudget = {
   flatTrieCacheBytes: number
   flatArenaPageCacheBytes: number
   flatMaxInMemorySnapshotBytes: number
+  blocksPreWarming: 'Block' | 'BlockAndMempool'
+  mergeCollectionsPerDecommit: number
+  txPoolSize: number
+  txPoolBlobCacheSize: number
+  dotnetGcServer: '0' | '1'
+  dotnetGcDynamicAdaptationMode: '0' | '1'
   dotnetGcHardLimitBytes: number
   dotnetGcHardLimitHex: string
   dotnetGcConserveMemory: string
@@ -77,16 +85,22 @@ export function isHighRam(): boolean {
   return totalmem() >= HIGH_RAM_BYTES
 }
 
+export function isPreferredRam(): boolean {
+  return totalmem() >= PREFERRED_RAM_BYTES
+}
+
 /**
- * Compute Nethermind native DB (`Init.MemoryHint`, `Pruning.*`, `FlatDb.*`)
- * and `.NET 10` GC (`DOTNET_GCHeapHardLimit` in hex, `DOTNET_GCConserveMemory`,
- * `MALLOC_ARENA_MAX`) limits for the chosen memory profile.
+ * Compute Nethermind native DB (`Init.MemoryHint`, `Pruning.*`, `FlatDb.*`),
+ * execution/TxPool/GC-decommit knobs, and `.NET 10` GC (`DOTNET_gcServer`,
+ * `DOTNET_GCDynamicAdaptationMode` / DATAS, `DOTNET_GCHeapHardLimit` in hex,
+ * `DOTNET_GCConserveMemory`, `MALLOC_ARENA_MAX`) limits for the chosen memory
+ * profile.
  *
- * Without an explicit `DOTNET_GCHeapHardLimit` and bounded `FlatDb` caches,
- * `.NET Server GC` sees the uncapped host RAM (`memory.max = max` on StartOS)
- * and Nethermind can balloon past 15 GiB RSS on a 32 GB server — leaving almost
- * no room for Bitcoin Core, Mempool, or other StartOS services on a zero-swap
- * host.
+ * Nethermind's runtimeconfig disables DATAS (`DynamicAdaptationMode=0`) and
+ * enables Server GC across every core. Enabling DATAS (or Workstation GC in
+ * `low-ram`), pairing it with periodic LOH compaction/decommit, and keeping
+ * `DOTNET_GCHeapHardLimit` as a safety ceiling rather than a tight chokepoint
+ * keeps RSS bounded without triggering `System.OutOfMemoryException` crashes.
  */
 export function computeMemoryBudget(
   profile: MemoryProfile = 'shared',
@@ -97,7 +111,7 @@ export function computeMemoryBudget(
 
   if (profile === 'low-ram') {
     const memoryHintBytes = roundMiB(1.5 * GiB)
-    const dotnetGcHardLimitBytes = roundMiB(1.75 * GiB)
+    const dotnetGcHardLimitBytes = roundMiB(3.5 * GiB)
     return {
       profile,
       containerRamBytes,
@@ -108,26 +122,32 @@ export function computeMemoryBudget(
       flatTrieCacheBytes: 128 * MiB,
       flatArenaPageCacheBytes: 512 * MiB,
       flatMaxInMemorySnapshotBytes: 256 * MiB,
+      blocksPreWarming: 'Block',
+      mergeCollectionsPerDecommit: 10,
+      txPoolSize: 1024,
+      txPoolBlobCacheSize: 64,
+      dotnetGcServer: '0',
+      dotnetGcDynamicAdaptationMode: '1',
       dotnetGcHardLimitBytes,
       dotnetGcHardLimitHex: toHex(dotnetGcHardLimitBytes),
-      dotnetGcConserveMemory: '9',
+      dotnetGcConserveMemory: '7',
       mallocArenaMax: '2',
     }
   }
 
   if (profile === 'dedicated') {
     const reservedBytes =
-      containerRamBytes >= HIGH_RAM_BYTES ? 6 * GiB : 4 * GiB
+      containerRamBytes >= PREFERRED_RAM_BYTES ? 8 * GiB : 6 * GiB
     const effectiveBytes = Math.max(0, containerRamBytes - reservedBytes)
     const memoryHintBytes = roundMiB(
-      Math.min(16 * GiB, Math.max(3 * GiB, Math.floor(effectiveBytes * 0.45))),
+      Math.min(16 * GiB, Math.max(4 * GiB, Math.floor(effectiveBytes * 0.45))),
     )
     const gcCapBytes = roundMiB(
       Math.min(
         16 * GiB,
         Math.max(
-          4 * GiB,
-          Math.floor(Math.max(0, containerRamBytes - 8 * GiB) * 0.5),
+          8 * GiB,
+          Math.floor(Math.max(0, containerRamBytes - 8 * GiB) * 0.45),
         ),
       ),
     )
@@ -136,47 +156,56 @@ export function computeMemoryBudget(
       containerRamBytes,
       memoryHintBytes,
       pruningCacheMb:
-        containerRamBytes >= 60 * GiB
+        containerRamBytes >= PREFERRED_RAM_BYTES
           ? 4000
           : containerRamBytes >= HIGH_RAM_BYTES
             ? 2048
             : 1024,
       pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 1536 : 768,
       flatBlockCacheBytes:
-        containerRamBytes >= HIGH_RAM_BYTES ? 2 * GiB : 1 * GiB,
+        containerRamBytes >= PREFERRED_RAM_BYTES ? 2 * GiB : 1 * GiB,
       flatTrieCacheBytes:
-        containerRamBytes >= HIGH_RAM_BYTES ? 1 * GiB : 512 * MiB,
+        containerRamBytes >= PREFERRED_RAM_BYTES ? 1 * GiB : 512 * MiB,
       flatArenaPageCacheBytes:
-        containerRamBytes >= HIGH_RAM_BYTES ? 4 * GiB : 2 * GiB,
+        containerRamBytes >= PREFERRED_RAM_BYTES ? 4 * GiB : 2 * GiB,
       flatMaxInMemorySnapshotBytes: 0,
+      blocksPreWarming: 'BlockAndMempool',
+      mergeCollectionsPerDecommit: 25,
+      txPoolSize: 2048,
+      txPoolBlobCacheSize: 256,
+      dotnetGcServer: '1',
+      dotnetGcDynamicAdaptationMode: '1',
       dotnetGcHardLimitBytes: gcCapBytes,
       dotnetGcHardLimitHex: toHex(gcCapBytes),
-      dotnetGcConserveMemory: '0',
+      dotnetGcConserveMemory: '2',
       mallocArenaMax: '4',
     }
   }
 
-  // Default: 'shared' — balanced for StartOS servers running Ethereum alongside
-  // other services (Bitcoin, Electrs/Fulcrum, Mempool, Vaultwarden, etc.).
-  const memoryHintBytes = roundMiB(
-    containerRamBytes >= HIGH_RAM_BYTES ? 2.5 * GiB : 1.75 * GiB,
-  )
-  const dotnetGcHardLimitBytes = roundMiB(
-    containerRamBytes >= HIGH_RAM_BYTES ? 2.25 * GiB : 1.75 * GiB,
-  )
+  // Default: 'shared' — balanced for 32 GB+ StartOS servers running Ethereum
+  // alongside other services (Bitcoin, Electrs/Fulcrum, Mempool, etc.).
+  const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
+  const memoryHintBytes = roundMiB(preferred ? 3 * GiB : 2 * GiB)
+  const dotnetGcHardLimitBytes = roundMiB(preferred ? 6 * GiB : 4.5 * GiB)
   return {
     profile: 'shared',
     containerRamBytes,
     memoryHintBytes,
-    pruningCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 640 : 512,
-    pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 384 : 256,
-    flatBlockCacheBytes: 384 * MiB,
-    flatTrieCacheBytes: 192 * MiB,
-    flatArenaPageCacheBytes: 768 * MiB,
-    flatMaxInMemorySnapshotBytes: 384 * MiB,
+    pruningCacheMb: preferred ? 1024 : 640,
+    pruningDirtyCacheMb: preferred ? 512 : 384,
+    flatBlockCacheBytes: preferred ? 512 * MiB : 384 * MiB,
+    flatTrieCacheBytes: preferred ? 256 * MiB : 192 * MiB,
+    flatArenaPageCacheBytes: preferred ? 1 * GiB : 768 * MiB,
+    flatMaxInMemorySnapshotBytes: preferred ? 512 * MiB : 384 * MiB,
+    blocksPreWarming: 'Block',
+    mergeCollectionsPerDecommit: 15,
+    txPoolSize: 2048,
+    txPoolBlobCacheSize: 128,
+    dotnetGcServer: '1',
+    dotnetGcDynamicAdaptationMode: '1',
     dotnetGcHardLimitBytes,
     dotnetGcHardLimitHex: toHex(dotnetGcHardLimitBytes),
-    dotnetGcConserveMemory: '8',
+    dotnetGcConserveMemory: '5',
     mallocArenaMax: '2',
   }
 }
@@ -463,11 +492,13 @@ export class SyncProgressTracker {
 
 export type LogIssueKind =
   | 'oom'
+  | 'oom-heap'
   | 'storage-error'
   | 'jwt-auth'
   | 'clock-skew'
   | 'consensus-silent'
   | 'snap-restarted'
+  | 'recovered-restart'
   | 'error-burst'
 
 export type LogIssue = {
@@ -500,6 +531,12 @@ export type PersistedDiagnostics = {
     totalCores: number
     critical: boolean
   }
+  hostMemory?: {
+    totalBytes: number
+    availableBytes: number
+    usedPct: number
+    nethermindRssBytes: number | null
+  }
 }
 
 export const DIAGNOSTICS_PATH = '/tmp/nethermind-diagnostics.json'
@@ -527,11 +564,13 @@ const MAX_RECENT_LINES = 20
 
 const ALL_LOG_KINDS: readonly LogIssueKind[] = [
   'oom',
+  'oom-heap',
   'storage-error',
   'jwt-auth',
   'clock-skew',
   'consensus-silent',
   'snap-restarted',
+  'recovered-restart',
   'error-burst',
 ]
 
@@ -543,6 +582,7 @@ const ALL_LOG_KINDS: readonly LogIssueKind[] = [
 export class LogMonitor {
   private partial = ''
   private readonly startedAt = new Date().toISOString()
+  private bootCount = 0
   private linesScanned = 0
   private benignIgnored = 0
   private readonly issues = new Map<LogIssueKind, LogIssue>()
@@ -563,7 +603,10 @@ export class LogMonitor {
   private inErrorBlock = false
   private lastPersistedAt = 0
 
-  constructor(private readonly onNotify?: (issue: LogIssue) => void) {
+  constructor(
+    private readonly onNotify?: (issue: LogIssue) => void,
+    private readonly isHostLowRam?: () => boolean,
+  ) {
     for (const kind of ALL_LOG_KINDS) {
       this.categoryTotals.set(kind, { total: 0, lastSeen: null })
     }
@@ -597,6 +640,25 @@ export class LogMonitor {
 
     if (hasTimestamp) {
       this.inErrorBlock = false
+    }
+
+    // Clear stale active failures when Nethermind boots a fresh process after
+    // an unexpected crash-restart, while preserving historical diagnostics.
+    if (/Nethermind\s+is starting up/i.test(clean)) {
+      this.bootCount++
+      if (this.bootCount > 1) {
+        const hadCritical = [...this.issues.values()].some(
+          (i) => i.severity === 'critical',
+        )
+        this.issues.clear()
+        this.errorTimestamps.length = 0
+        this.waitingForkchoiceSince = null
+        this.inErrorBlock = false
+        if (hadCritical) {
+          this.recordIssue('recovered-restart', 'warning', clean, now, false)
+        }
+      }
+      return
     }
 
     // Clear consensus-silent immediately when ForkChoice resumes.
@@ -635,11 +697,16 @@ export class LogMonitor {
       this.inErrorBlock = true
     }
 
-    if (
-      isWarnOrError &&
-      /OutOfMemoryException|Cannot allocate memory|\bOOM\b/i.test(clean)
-    ) {
-      this.recordIssue('oom', 'critical', clean, now, true)
+    const isClrFatalOom = /^Out of memory\.?$/i.test(clean)
+    const isManagedOom = isClrFatalOom || /OutOfMemoryException/i.test(clean)
+    const isNativeOom = /Cannot allocate memory|\bOOM\b|std::bad_alloc/i.test(
+      clean,
+    )
+    if (isClrFatalOom || (isWarnOrError && (isManagedOom || isNativeOom))) {
+      const hostLowRam = this.isHostLowRam ? this.isHostLowRam() : true
+      const kind: LogIssueKind =
+        isManagedOom && !isNativeOom && !hostLowRam ? 'oom-heap' : 'oom'
+      this.recordIssue(kind, 'critical', clean, now, true)
       return
     }
 
@@ -780,6 +847,7 @@ export class LogMonitor {
 
   buildDiagnostics(
     throttle?: PersistedDiagnostics['throttle'],
+    hostMemory?: PersistedDiagnostics['hostMemory'],
   ): PersistedDiagnostics {
     const snap = this.snapshot()
     const status: PersistedDiagnostics['status'] = !snap.topIssue
@@ -805,12 +873,14 @@ export class LogMonitor {
       categories,
       recentLines: [...this.recentLines],
       throttle,
+      hostMemory,
     }
   }
 
   async persistDiagnostics(
     throttle?: PersistedDiagnostics['throttle'],
     force = false,
+    hostMemory?: PersistedDiagnostics['hostMemory'],
   ): Promise<void> {
     const now = Date.now()
     if (!force && now - this.lastPersistedAt < 60_000) return
@@ -818,7 +888,7 @@ export class LogMonitor {
     try {
       await writeFile(
         DIAGNOSTICS_PATH,
-        JSON.stringify(this.buildDiagnostics(throttle)),
+        JSON.stringify(this.buildDiagnostics(throttle, hostMemory)),
         'utf8',
       )
     } catch {

@@ -16,7 +16,9 @@ import {
 function categoryLabel(kind: LogIssueKind): string {
   switch (kind) {
     case 'oom':
-      return i18n('Out-of-memory errors')
+      return i18n('Server out-of-memory errors')
+    case 'oom-heap':
+      return i18n('Memory profile heap-limit errors')
     case 'storage-error':
       return i18n('Storage / database errors')
     case 'jwt-auth':
@@ -27,6 +29,8 @@ function categoryLabel(kind: LogIssueKind): string {
       return i18n('Consensus client silence notices')
     case 'snap-restarted':
       return i18n('Snap sync restart notices')
+    case 'recovered-restart':
+      return i18n('Post-error recovery restarts')
     case 'error-burst':
       return i18n('Error bursts / fatal errors')
   }
@@ -59,7 +63,7 @@ export const diagnostics = sdk.Action.withoutInput(
       `Timestamp: ${new Date().toISOString()}`,
       `History mode: ${store?.history ?? 'unknown'} | Peer port: ${store?.executionPort ?? 'unknown'} | Max peers: ${store?.executionPeers ?? 'unknown'}`,
       `Memory profile: ${store?.memoryProfile ?? 'unset'} | Thermal protection: ${store?.thermalProtection ?? 'auto'}`,
-      `Memory budget: container ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, Sync threads ${computeSyncThreads(resources.cpuCount)}`,
+      `Memory budget: container ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, PreWarming=${budget.blocksPreWarming}, Decommit=${budget.mergeCollectionsPerDecommit}, TxPool=${budget.txPoolSize}/${budget.txPoolBlobCacheSize}, DOTNET_gcServer=${budget.dotnetGcServer}, DATAS=${budget.dotnetGcDynamicAdaptationMode}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, Sync threads ${computeSyncThreads(resources.cpuCount)}`,
       '',
       i18n('=== Thermal Sensors ==='),
     ]
@@ -88,7 +92,18 @@ export const diagnostics = sdk.Action.withoutInput(
     lines.push(
       `Load average (1m / 5m): ${resources.load1m.toFixed(2)} / ${resources.load5m.toFixed(2)} (${resources.cpuCount} logical CPUs)`,
     )
-    if (resources.memTotalBytes && resources.memAvailableBytes !== null) {
+    const hostMem = persisted?.hostMemory
+    if (hostMem) {
+      const rss = hostMem.nethermindRssBytes
+        ? `, Nethermind RSS ${formatStorageSize(hostMem.nethermindRssBytes)}`
+        : ''
+      lines.push(
+        `Memory: ${hostMem.usedPct.toFixed(1)}% used (${formatStorageSize(hostMem.availableBytes)} available of ${formatStorageSize(hostMem.totalBytes)}${rss})`,
+      )
+    } else if (
+      resources.memTotalBytes &&
+      resources.memAvailableBytes !== null
+    ) {
       const usedPct = resources.memUsedPct?.toFixed(1) ?? '?'
       const rss = resources.nethermindRssBytes
         ? `, Nethermind RSS ${formatStorageSize(resources.nethermindRssBytes)}`

@@ -11,7 +11,7 @@ export const manifest = setupManifest({
   donationUrl: null,
   description: { short, long },
   hardwareRequirements: {
-    ram: 12 * 1024 ** 3, // 12 GiB floor excludes 8 GB devices while allowing 16 GB hosts with iGPU carve-outs
+    ram: 24 * 1024 ** 3, // 24 GiB floor excludes 16 GB devices while allowing 32 GB hosts with iGPU carve-outs
   },
   sharedVolumes: true,
   volumes: ['config', 'chain', 'engine-auth'],

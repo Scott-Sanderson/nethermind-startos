@@ -34,7 +34,7 @@ export const watchStorage = sdk.setupOnInit(async (effects) => {
   if (!storageReady(store?.storage, grants) || !store?.memoryProfile)
     await sdk.action.createOwnTask(effects, configure, 'critical', {
       reason: i18n(
-        'Choose writable blockchain storage and a memory profile before starting Nethermind. Ethereum Mainnet is memory- and disk-intensive; review the RAM warning in Settings.',
+        'Choose writable blockchain storage (2 TB+ SSD recommended) and a memory profile before starting Nethermind. Ethereum Mainnet requires 32 GB+ RAM (64 GB preferred); review the RAM warning in Settings.',
       ),
     })
 })

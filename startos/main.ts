@@ -62,7 +62,11 @@ function formatLogIssue(issue: LogIssue): string {
   switch (issue.kind) {
     case 'oom':
       return i18n(
-        'Out of memory detected. Stop other heavy services or lower Maximum execution peers in Settings.',
+        'Server out of memory detected. Stop other heavy services, choose a lower Memory profile, or lower Maximum execution peers in Settings.',
+      )
+    case 'oom-heap':
+      return i18n(
+        'Nethermind reached its Memory profile heap limit while server RAM is still available. Choose a higher Memory profile in Settings.',
       )
     case 'storage-error':
       return i18n(
@@ -84,6 +88,10 @@ function formatLogIssue(issue: LogIssue): string {
       return i18n(
         'Snap sync restarted from scratch after an earlier stop. Avoid restarting Nethermind until sync completes.',
       )
+    case 'recovered-restart':
+      return i18n(
+        'Nethermind restarted after an earlier error and is running normally. Check System & Log Summary if this repeats.',
+      )
     case 'error-burst':
       return i18n('${count} error(s) in the last 15m — latest: ${snippet}', {
         count: String(issue.count),
@@ -97,8 +105,15 @@ function logIssueSteps(kind: LogIssue['kind']): string[] {
     case 'oom':
       return [
         'Check the System Resources health check for available RAM.',
+        'Switch to Minimal RAM or Shared Server in Actions → Configuration → Settings.',
         'Lower Maximum execution peers in Actions → Configuration → Settings.',
         'Stop other memory-heavy services while Nethermind is syncing.',
+      ]
+    case 'oom-heap':
+      return [
+        'Check the System Resources health check to confirm free server RAM.',
+        'Switch to a higher Memory profile (e.g. Shared Server or Dedicated Node) in Actions → Configuration → Settings.',
+        'Run Actions → Maintenance → System & Log Summary if this persists on Dedicated Node.',
       ]
     case 'storage-error':
       return [
@@ -282,7 +297,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
     const budget = computeMemoryBudget(config.memoryProfile)
     const syncThreads = computeSyncThreads()
     console.info(
-      `Nethermind resource budget (${budget.profile}): container RAM ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Pruning.DirtyCacheMb ${budget.pruningDirtyCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, FlatDb.ArenaPageCache ${formatStorageSize(budget.flatArenaPageCacheBytes)}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, MALLOC_ARENA_MAX=${budget.mallocArenaMax}, Sync.MaxProcessingThreads ${syncThreads}`,
+      `Nethermind resource budget (${budget.profile}): container RAM ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Pruning.DirtyCacheMb ${budget.pruningDirtyCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, FlatDb.ArenaPageCache ${formatStorageSize(budget.flatArenaPageCacheBytes)}, Blocks.PreWarming=${budget.blocksPreWarming}, Merge.CollectionsPerDecommit=${budget.mergeCollectionsPerDecommit}, TxPool.Size=${budget.txPoolSize}, TxPool.BlobCacheSize=${budget.txPoolBlobCacheSize}, DOTNET_gcServer=${budget.dotnetGcServer}, DATAS=${budget.dotnetGcDynamicAdaptationMode}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, MALLOC_ARENA_MAX=${budget.mallocArenaMax}, Sync.MaxProcessingThreads ${syncThreads}`,
     )
 
     const adminPort = config.executionPort === 8546 ? 8547 : 8546
@@ -317,6 +332,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
     const thermalController = new ThermalController()
     const resourceSampler = new SystemResourceSampler()
     let latestThrottleDiag: PersistedDiagnostics['throttle'] | undefined
+    let latestHostMemoryDiag: PersistedDiagnostics['hostMemory'] | undefined
     let fullySynced =
       (await storeJson.read((s) => s.fullySynced).once()) ?? false
     let sawSyncing = false
@@ -326,32 +342,38 @@ export const main = sdk.setupMain(async ({ effects }) =>
     let lastDiskCriticalNotifyAt = 0
     let lastDiskLowNotifyAt = 0
     let lastMemCriticalNotifyAt = 0
+    let lastHostMemAvailableBytes: number | null = null
     let lastLogStatus: string = 'clean'
 
-    const logMonitor = new LogMonitor((issue) => {
-      const msg = formatLogIssue(issue)
-      const steps = logIssueSteps(issue.kind)
-      void sdk.notification
-        .create(effects, {
-          level: issue.severity === 'critical' ? 'error' : 'warning',
-          title: i18n('Nethermind Log Alert'),
-          message: msg,
-          data: [
-            `## Nethermind Log Alert`,
-            '',
-            msg,
-            '',
-            '### Recommended steps',
-            ...steps.map((s) => `- ${s}`),
-            '',
-            '### Latest matching log line',
-            '```',
-            issue.snippet,
-            '```',
-          ].join('\n'),
-        })
-        .catch(() => {})
-    })
+    const logMonitor = new LogMonitor(
+      (issue) => {
+        const msg = formatLogIssue(issue)
+        const steps = logIssueSteps(issue.kind)
+        void sdk.notification
+          .create(effects, {
+            level: issue.severity === 'critical' ? 'error' : 'warning',
+            title: i18n('Nethermind Log Alert'),
+            message: msg,
+            data: [
+              `## Nethermind Log Alert`,
+              '',
+              msg,
+              '',
+              '### Recommended steps',
+              ...steps.map((s) => `- ${s}`),
+              '',
+              '### Latest matching log line',
+              '```',
+              issue.snippet,
+              '```',
+            ].join('\n'),
+          })
+          .catch(() => {})
+      },
+      () =>
+        lastHostMemAvailableBytes !== null &&
+        lastHostMemAvailableBytes < RESOURCE_THRESHOLDS.lowMemAvailableBytes,
+    )
     void logMonitor.persistDiagnostics(undefined, true)
     void sessionStats.persist(true)
 
@@ -401,6 +423,10 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   `--FlatDb.MaxInMemorySnapshotBytes=${budget.flatMaxInMemorySnapshotBytes}`,
                 ]
               : []),
+            `--Blocks.PreWarming=${budget.blocksPreWarming}`,
+            `--Merge.CollectionsPerDecommit=${budget.mergeCollectionsPerDecommit}`,
+            `--TxPool.Size=${budget.txPoolSize}`,
+            `--TxPool.BlobCacheSize=${budget.txPoolBlobCacheSize}`,
             `--Sync.MaxProcessingThreads=${syncThreads}`,
             `--Network.P2PPort=${config.executionPort}`,
             `--Network.DiscoveryPort=${config.executionPort}`,
@@ -416,6 +442,9 @@ export const main = sdk.setupMain(async ({ effects }) =>
             ...history,
           ],
           env: {
+            DOTNET_gcServer: budget.dotnetGcServer,
+            DOTNET_GCDynamicAdaptationMode:
+              budget.dotnetGcDynamicAdaptationMode,
             DOTNET_GCHeapHardLimit: budget.dotnetGcHardLimitHex,
             DOTNET_GCConserveMemory: budget.dotnetGcConserveMemory,
             MALLOC_ARENA_MAX: budget.mallocArenaMax,
@@ -928,7 +957,11 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   console.warn(
                     `Nethermind thermal throttle level -> ${assessment.level} (${assessment.plan.allowedCores}/${assessment.plan.totalCores} cores [${assessment.plan.cpuList}], ${ioDesc}, mode=${mode}, ${tempDesc})`,
                   )
-                  void logMonitor.persistDiagnostics(latestThrottleDiag, true)
+                  void logMonitor.persistDiagnostics(
+                    latestThrottleDiag,
+                    true,
+                    latestHostMemoryDiag,
+                  )
                 }
               }
             }
@@ -1099,7 +1132,18 @@ export const main = sdk.setupMain(async ({ effects }) =>
                   : `Load ${snap.load1m.toFixed(1)}/${snap.cpuCount}`
 
               let ramPart = ''
-              if (snap.memUsedPct !== null && snap.memAvailableBytes !== null) {
+              if (
+                snap.memTotalBytes !== null &&
+                snap.memUsedPct !== null &&
+                snap.memAvailableBytes !== null
+              ) {
+                lastHostMemAvailableBytes = snap.memAvailableBytes
+                latestHostMemoryDiag = {
+                  totalBytes: snap.memTotalBytes,
+                  availableBytes: snap.memAvailableBytes,
+                  usedPct: snap.memUsedPct,
+                  nethermindRssBytes: snap.nethermindRssBytes,
+                }
                 const freeStr = formatStorageSize(snap.memAvailableBytes)
                 const rssStr = snap.nethermindRssBytes
                   ? `; Nethermind ${formatStorageSize(snap.nethermindRssBytes)}`
@@ -1223,7 +1267,11 @@ export const main = sdk.setupMain(async ({ effects }) =>
               : 'clean'
             const changed = statusKey !== lastLogStatus
             lastLogStatus = statusKey
-            await logMonitor.persistDiagnostics(latestThrottleDiag, changed)
+            await logMonitor.persistDiagnostics(
+              latestThrottleDiag,
+              changed,
+              latestHostMemoryDiag,
+            )
 
             if (!topIssue) {
               return {
