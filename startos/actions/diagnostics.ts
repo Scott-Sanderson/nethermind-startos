@@ -53,13 +53,13 @@ export const diagnostics = sdk.Action.withoutInput(
       readPersistedDiagnostics(),
     ])
 
-    const budget = computeMemoryBudget()
+    const budget = computeMemoryBudget(store?.memoryProfile ?? 'shared')
     const lines: string[] = [
       i18n('=== Nethermind Diagnostics ==='),
       `Timestamp: ${new Date().toISOString()}`,
       `History mode: ${store?.history ?? 'unknown'} | Peer port: ${store?.executionPort ?? 'unknown'} | Max peers: ${store?.executionPeers ?? 'unknown'}`,
-      `Thermal protection: ${store?.thermalProtection ?? 'auto'}`,
-      `Memory budget: container ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Sync threads ${computeSyncThreads(resources.cpuCount)}`,
+      `Memory profile: ${store?.memoryProfile ?? 'unset'} | Thermal protection: ${store?.thermalProtection ?? 'auto'}`,
+      `Memory budget: container ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, Sync threads ${computeSyncThreads(resources.cpuCount)}`,
       '',
       i18n('=== Thermal Sensors ==='),
     ]

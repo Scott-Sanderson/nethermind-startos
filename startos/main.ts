@@ -25,9 +25,11 @@ import {
   RESOURCE_THRESHOLDS,
   SystemResourceSampler,
   ThermalController,
+  buildHostProcSampleCommand,
   buildThrottleShellCommand,
   computeSyncThreads,
   formatTempSummary,
+  parseRawHostProcBundle,
   readOnlineCpus,
   readThermalSensors,
 } from './systemMonitor'
@@ -263,20 +265,24 @@ export const main = sdk.setupMain(async ({ effects }) =>
     const config = await storeJson
       .read((s) => ({
         storage: s.storage,
+        memoryProfile: s.memoryProfile,
         history: s.history,
         executionPort: s.executionPort,
         executionPeers: s.executionPeers,
       }))
       .const(effects)
     const grants = await sdk.getSharedVolumes(effects).const()
-    if (!config?.storage || !storageReady(config.storage, grants))
+    if (
+      !config?.storage ||
+      !config.memoryProfile ||
+      !storageReady(config.storage, grants)
+    )
       return sdk.Daemons.of(effects)
 
-    const { containerRamBytes, memoryHintBytes, pruningCacheMb } =
-      computeMemoryBudget()
+    const budget = computeMemoryBudget(config.memoryProfile)
     const syncThreads = computeSyncThreads()
     console.info(
-      `Nethermind resource budget: container RAM ${formatStorageSize(containerRamBytes)}, Init.MemoryHint ${formatStorageSize(memoryHintBytes)}, Pruning.CacheMb ${pruningCacheMb} MB, Sync.MaxProcessingThreads ${syncThreads}`,
+      `Nethermind resource budget (${budget.profile}): container RAM ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Pruning.DirtyCacheMb ${budget.pruningDirtyCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, FlatDb.ArenaPageCache ${formatStorageSize(budget.flatArenaPageCacheBytes)}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, MALLOC_ARENA_MAX=${budget.mallocArenaMax}, Sync.MaxProcessingThreads ${syncThreads}`,
     )
 
     const adminPort = config.executionPort === 8546 ? 8547 : 8546
@@ -384,8 +390,17 @@ export const main = sdk.setupMain(async ({ effects }) =>
             '/nethermind/nethermind',
             '--config=mainnet',
             '--data-dir=/chain/nethermind',
-            `--Init.MemoryHint=${memoryHintBytes}`,
-            `--Pruning.CacheMb=${pruningCacheMb}`,
+            `--Init.MemoryHint=${budget.memoryHintBytes}`,
+            `--Pruning.CacheMb=${budget.pruningCacheMb}`,
+            `--Pruning.DirtyCacheMb=${budget.pruningDirtyCacheMb}`,
+            `--FlatDb.BlockCacheSizeBudget=${budget.flatBlockCacheBytes}`,
+            `--FlatDb.TrieCacheMemoryBudget=${budget.flatTrieCacheBytes}`,
+            `--FlatDb.PersistedSnapshotArenaPageCacheBytes=${budget.flatArenaPageCacheBytes}`,
+            ...(budget.flatMaxInMemorySnapshotBytes > 0
+              ? [
+                  `--FlatDb.MaxInMemorySnapshotBytes=${budget.flatMaxInMemorySnapshotBytes}`,
+                ]
+              : []),
             `--Sync.MaxProcessingThreads=${syncThreads}`,
             `--Network.P2PPort=${config.executionPort}`,
             `--Network.DiscoveryPort=${config.executionPort}`,
@@ -400,6 +415,11 @@ export const main = sdk.setupMain(async ({ effects }) =>
             '--JsonRpc.JwtSecretFile=/run/engine-auth/jwt.hex',
             ...history,
           ],
+          env: {
+            DOTNET_GCHeapHardLimit: budget.dotnetGcHardLimitHex,
+            DOTNET_GCConserveMemory: budget.dotnetGcConserveMemory,
+            MALLOC_ARENA_MAX: budget.mallocArenaMax,
+          },
           onStdout: (chunk) => {
             process.stdout.write(chunk)
             syncProgress.feed(chunk)
@@ -1060,7 +1080,19 @@ export const main = sdk.setupMain(async ({ effects }) =>
           }),
           fn: async () => {
             try {
-              const snap = await resourceSampler.sample()
+              // Read host /proc from inside the subcontainer so LXCFS does not
+              // virtualize /proc/meminfo to only this container's RAM usage.
+              const rawRes = await execution
+                .exec(buildHostProcSampleCommand(), { timeout: 10_000 })
+                .catch(() => null)
+              const snap =
+                rawRes &&
+                rawRes.exitCode === 0 &&
+                typeof rawRes.stdout === 'string'
+                  ? resourceSampler.sampleFromRaw(
+                      parseRawHostProcBundle(rawRes.stdout),
+                    )
+                  : await resourceSampler.sample()
               const cpuPart =
                 snap.cpuUsedPct !== null
                   ? `CPU ${Math.round(snap.cpuUsedPct)}% (load ${snap.load1m.toFixed(1)}/${snap.cpuCount})`

@@ -5,9 +5,16 @@
 - [Nethermind documentation](https://docs.nethermind.io/) — upstream configuration, pruning, sync, and operations reference
 - [ETH Docker documentation](https://ethdocker.com/) — Ethereum node operations and history retention guidance
 
+## Hardware & memory expectations
+
+Running an Ethereum Mainnet node (Nethermind plus a consensus client such as **Nimbus**) is one of the heaviest workloads you can run on StartOS, and StartOS servers typically run without swap — if total server RAM runs out, Linux will forcefully stop a service (OOM kill), which can interrupt sync.
+
+- **32 GB+ RAM (recommended if running other services)**: choose **Shared Server** (~7–9 GiB for Nethermind; ~12–14 GiB combined with Nimbus) to leave comfortable headroom for Bitcoin, Electrs/Fulcrum, Mempool, and other services. Choose **Dedicated Ethereum Node** (~14–16+ GiB for Nethermind) only if Ethereum is your server's primary workload.
+- **16 GB RAM (minimum)**: choose **Minimal RAM** (~6–7 GiB for Nethermind; ~10–12 GiB combined with Nimbus), keep peer limits low, and stop other heavy services during initial sync.
+
 ## Getting set up
 
-1. Open **Actions → Configuration → Settings** and choose where to store the blockchain: either the StartOS data drive (shown with its free and total capacity) or a shared volume you have granted read/write access to. Mainnet rolling expiry requires at least 750 GiB (1 TB+ SSD recommended); switching storage later does not move existing data.
+1. Open **Actions → Configuration → Settings** (a required setup task before first start). Review the RAM warning, choose where to store the blockchain (either the StartOS data drive or a granted read/write shared volume — Mainnet rolling expiry needs at least 750 GiB, 1 TB+ SSD recommended), and choose your **Memory profile**. Changing storage later does not move existing data.
 2. Choose your history retention policy, peer port, maximum peer count, and **Thermal protection** mode. **Rolling expiry** is the default and keeps roughly five months of blocks and receipts. **Post-Merge** (1.3 TiB+) and **Full** (1.8 TiB+) require substantially more space, and recovering expired history later may require a fresh sync.
 3. Install and start a compatible Ethereum consensus client (such as **Nimbus**). Nethermind cannot sync on its own without a consensus client driving it.
 4. Start Nethermind and monitor **Execution Sync**, **Peer Network**, **Peers**, **Temperature**, **System Resources**, **Log Health**, and **Disk Space**. Wait until both Nethermind and your consensus client report synced before relying on balances or sending transactions. Avoid restarting Nethermind while initial Snap Sync is in progress — interrupting flat Snap Sync forces Nethermind to clear and restart that phase from scratch.

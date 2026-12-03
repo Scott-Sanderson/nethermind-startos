@@ -51,39 +51,134 @@ export function asObject(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+export type MemoryProfile = 'shared' | 'low-ram' | 'dedicated'
+
+export type MemoryBudget = {
+  profile: MemoryProfile
+  containerRamBytes: number
+  memoryHintBytes: number
+  pruningCacheMb: number
+  pruningDirtyCacheMb: number
+  flatBlockCacheBytes: number
+  flatTrieCacheBytes: number
+  flatArenaPageCacheBytes: number
+  flatMaxInMemorySnapshotBytes: number
+  dotnetGcHardLimitBytes: number
+  dotnetGcHardLimitHex: string
+  dotnetGcConserveMemory: string
+  mallocArenaMax: string
+}
+
 export function isLowRam(): boolean {
   return totalmem() < LOW_RAM_BYTES
 }
 
+export function isHighRam(): boolean {
+  return totalmem() >= HIGH_RAM_BYTES
+}
+
 /**
- * Scale Nethermind's memory hint and in-memory pruning cache to the RAM
- * StartOS grants this container (host MemTotal minus StartOS's 1 GiB reserve),
- * reserving headroom for the co-resident consensus client and other services.
+ * Compute Nethermind native DB (`Init.MemoryHint`, `Pruning.*`, `FlatDb.*`)
+ * and `.NET 10` GC (`DOTNET_GCHeapHardLimit` in hex, `DOTNET_GCConserveMemory`,
+ * `MALLOC_ARENA_MAX`) limits for the chosen memory profile.
+ *
+ * Without an explicit `DOTNET_GCHeapHardLimit` and bounded `FlatDb` caches,
+ * `.NET Server GC` sees the uncapped host RAM (`memory.max = max` on StartOS)
+ * and Nethermind can balloon past 15 GiB RSS on a 32 GB server — leaving almost
+ * no room for Bitcoin Core, Mempool, or other StartOS services on a zero-swap
+ * host.
  */
-export function computeMemoryBudget(): {
-  containerRamBytes: number
-  memoryHintBytes: number
-  pruningCacheMb: number
-} {
+export function computeMemoryBudget(
+  profile: MemoryProfile = 'shared',
+): MemoryBudget {
   const containerRamBytes = totalmem()
-  const reservedBytes = containerRamBytes >= HIGH_RAM_BYTES ? 6 * GiB : 4 * GiB
-  const effectiveBytes = Math.max(0, containerRamBytes - reservedBytes)
-  const rawHint = Math.min(
-    16 * GiB,
-    Math.max(2 * GiB, Math.floor(effectiveBytes * 0.4)),
+  const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
+  const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
+
+  if (profile === 'low-ram') {
+    const memoryHintBytes = roundMiB(1.5 * GiB)
+    const dotnetGcHardLimitBytes = roundMiB(1.75 * GiB)
+    return {
+      profile,
+      containerRamBytes,
+      memoryHintBytes,
+      pruningCacheMb: 384,
+      pruningDirtyCacheMb: 256,
+      flatBlockCacheBytes: 256 * MiB,
+      flatTrieCacheBytes: 128 * MiB,
+      flatArenaPageCacheBytes: 512 * MiB,
+      flatMaxInMemorySnapshotBytes: 256 * MiB,
+      dotnetGcHardLimitBytes,
+      dotnetGcHardLimitHex: toHex(dotnetGcHardLimitBytes),
+      dotnetGcConserveMemory: '9',
+      mallocArenaMax: '2',
+    }
+  }
+
+  if (profile === 'dedicated') {
+    const reservedBytes =
+      containerRamBytes >= HIGH_RAM_BYTES ? 6 * GiB : 4 * GiB
+    const effectiveBytes = Math.max(0, containerRamBytes - reservedBytes)
+    const memoryHintBytes = roundMiB(
+      Math.min(16 * GiB, Math.max(3 * GiB, Math.floor(effectiveBytes * 0.45))),
+    )
+    const gcCapBytes = roundMiB(
+      Math.min(
+        16 * GiB,
+        Math.max(
+          4 * GiB,
+          Math.floor(Math.max(0, containerRamBytes - 8 * GiB) * 0.5),
+        ),
+      ),
+    )
+    return {
+      profile,
+      containerRamBytes,
+      memoryHintBytes,
+      pruningCacheMb:
+        containerRamBytes >= 60 * GiB
+          ? 4000
+          : containerRamBytes >= HIGH_RAM_BYTES
+            ? 2048
+            : 1024,
+      pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 1536 : 768,
+      flatBlockCacheBytes:
+        containerRamBytes >= HIGH_RAM_BYTES ? 2 * GiB : 1 * GiB,
+      flatTrieCacheBytes:
+        containerRamBytes >= HIGH_RAM_BYTES ? 1 * GiB : 512 * MiB,
+      flatArenaPageCacheBytes:
+        containerRamBytes >= HIGH_RAM_BYTES ? 4 * GiB : 2 * GiB,
+      flatMaxInMemorySnapshotBytes: 0,
+      dotnetGcHardLimitBytes: gcCapBytes,
+      dotnetGcHardLimitHex: toHex(gcCapBytes),
+      dotnetGcConserveMemory: '0',
+      mallocArenaMax: '4',
+    }
+  }
+
+  // Default: 'shared' — balanced for StartOS servers running Ethereum alongside
+  // other services (Bitcoin, Electrs/Fulcrum, Mempool, Vaultwarden, etc.).
+  const memoryHintBytes = roundMiB(
+    containerRamBytes >= HIGH_RAM_BYTES ? 2.5 * GiB : 1.75 * GiB,
   )
-  const memoryHintBytes = Math.floor(rawHint / MiB) * MiB
-
-  const pruningCacheMb =
-    containerRamBytes >= 60 * GiB
-      ? 4000
-      : containerRamBytes >= HIGH_RAM_BYTES
-        ? 2000
-        : containerRamBytes >= LOW_RAM_BYTES
-          ? 1024
-          : 512
-
-  return { containerRamBytes, memoryHintBytes, pruningCacheMb }
+  const dotnetGcHardLimitBytes = roundMiB(
+    containerRamBytes >= HIGH_RAM_BYTES ? 2.25 * GiB : 1.75 * GiB,
+  )
+  return {
+    profile: 'shared',
+    containerRamBytes,
+    memoryHintBytes,
+    pruningCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 640 : 512,
+    pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 384 : 256,
+    flatBlockCacheBytes: 384 * MiB,
+    flatTrieCacheBytes: 192 * MiB,
+    flatArenaPageCacheBytes: 768 * MiB,
+    flatMaxInMemorySnapshotBytes: 384 * MiB,
+    dotnetGcHardLimitBytes,
+    dotnetGcHardLimitHex: toHex(dotnetGcHardLimitBytes),
+    dotnetGcConserveMemory: '8',
+    mallocArenaMax: '2',
+  }
 }
 
 export async function localDiskUsage(): Promise<{

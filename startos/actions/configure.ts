@@ -6,11 +6,13 @@ import {
   ENGINE_API_PORT,
   FULL_HISTORY_MIN_BYTES,
   LOCAL_STORAGE_ID,
+  MemoryProfile,
   PEER_HOST_ID,
   POST_MERGE_MIN_BYTES,
   ROLLING_MIN_BYTES,
   WALLET_RPC_PORT,
   formatStorageSize,
+  isHighRam,
   isLowRam,
   localDiskUsage,
 } from '../utils'
@@ -18,11 +20,13 @@ import {
 const { InputSpec, Value } = sdk
 const unset = '__choose__'
 
-const lowRamWarning = isLowRam()
+const resourceWarning = isLowRam()
   ? i18n(
-      'This device has less than 16 GB of RAM. Running Nethermind alongside a consensus client can cause out-of-memory crashes. Keep peer limits low and avoid running other heavy services at the same time.',
+      'This device has less than 16 GB of RAM. Running Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) uses ~10–12 GiB combined even in Minimal RAM mode and can OOM-crash if other heavy services run alongside it. Choose Minimal RAM, keep peer limits low, and stop other heavy services during initial sync.',
     )
-  : null
+  : i18n(
+      'Ethereum Mainnet (Nethermind + a consensus client such as Nimbus) is memory-intensive (~12–14 GiB combined in Shared Server mode, ~10–12 GiB in Minimal RAM mode, or ~18–21 GiB in Dedicated Node mode) and StartOS servers typically run without swap. Choose Shared Server or Minimal RAM if you run Bitcoin, Mempool, or other services alongside Ethereum; choose Dedicated Node only on a dedicated 32 GB+ server.',
+    )
 
 const inputSpec = InputSpec.of({
   storage: Value.dynamicSelect(async ({ effects }) => {
@@ -56,6 +60,34 @@ const inputSpec = InputSpec.of({
         'Grant read/write access to a shared volume in System Shared Volumes before selecting it. Mainnet rolling expiry needs at least 750 GiB (1 TB+ recommended). Changing storage does not move existing data.',
       ),
       warning: null,
+      default: unset,
+      values,
+      disabled: false,
+    }
+  }),
+
+  memoryProfile: Value.dynamicSelect(async () => {
+    const highRam = isHighRam()
+    const values: Record<string, string> = {
+      [unset]: i18n('Choose memory profile'),
+      shared: i18n('Shared Server — ~7–9 GiB RAM (Recommended)'),
+      'low-ram': i18n('Minimal RAM — ~6–7 GiB RAM (16 GB / crowded servers)'),
+    }
+    if (highRam) {
+      values.dedicated = i18n(
+        'Dedicated Ethereum Node — ~14–16+ GiB RAM (32 GB+ dedicated server)',
+      )
+    }
+    return {
+      name: i18n('Memory profile'),
+      description: i18n(
+        'Controls Nethermind’s RocksDB/FlatDb caches and .NET GC heap ceiling. Shared Server leaves plenty of RAM for Bitcoin, Mempool, and other StartOS services; Minimal RAM targets 16 GB or heavily loaded servers; Dedicated Node uses most available RAM for maximum sync and RPC speed on a dedicated 32 GB+ box.',
+      ),
+      warning: highRam
+        ? null
+        : i18n(
+            'Dedicated Node is hidden on devices with less than 32 GB of RAM to prevent out-of-memory crashes.',
+          ),
       default: unset,
       values,
       disabled: false,
@@ -128,9 +160,9 @@ export const configure = sdk.Action.withInput(
   async () => ({
     name: i18n('Settings'),
     description: i18n(
-      'Choose storage, history retention, peer limits, and thermal protection.',
+      'Choose storage, memory profile, history retention, peer limits, and thermal protection.',
     ),
-    warning: lowRamWarning,
+    warning: resourceWarning,
     allowedStatuses: 'any',
     group: i18n('Configuration'),
     visibility: 'enabled',
@@ -140,8 +172,13 @@ export const configure = sdk.Action.withInput(
     const store = await storeJson.read().once()
     if (!store) return undefined
     const maxPeers = isLowRam() ? 50 : 200
+    const profile =
+      store.memoryProfile === 'dedicated' && !isHighRam()
+        ? 'shared'
+        : (store.memoryProfile ?? unset)
     return {
       storage: store.storage ?? unset,
+      memoryProfile: profile,
       history: store.history,
       executionPort: store.executionPort,
       executionPeers: Math.min(store.executionPeers, maxPeers),
@@ -151,6 +188,16 @@ export const configure = sdk.Action.withInput(
   async ({ effects, input }) => {
     if (input.storage === unset)
       throw new Error(i18n('Choose a storage location.'))
+
+    if (input.memoryProfile === unset)
+      throw new Error(i18n('Choose a memory profile.'))
+
+    if (input.memoryProfile === 'dedicated' && !isHighRam())
+      throw new Error(
+        i18n(
+          'Dedicated Ethereum Node requires at least 32 GB of RAM. Choose Shared Server or Minimal RAM instead.',
+        ),
+      )
 
     if (input.storage === LOCAL_STORAGE_ID) {
       const disk = await localDiskUsage()
@@ -202,15 +249,18 @@ export const configure = sdk.Action.withInput(
 
     const prev = await storeJson.read().once()
     const oldPort = prev?.executionPort
+    const memoryProfile = input.memoryProfile as MemoryProfile
     const restartRequired =
       !prev ||
       prev.storage !== input.storage ||
+      prev.memoryProfile !== memoryProfile ||
       prev.history !== input.history ||
       prev.executionPort !== input.executionPort ||
       prev.executionPeers !== input.executionPeers
 
     await storeJson.merge(effects, {
       storage: input.storage,
+      memoryProfile,
       history: input.history,
       executionPort: input.executionPort,
       executionPeers: input.executionPeers,

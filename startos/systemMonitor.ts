@@ -686,30 +686,98 @@ export async function readProcessRssBytes(
  * Samples host CPU utilization, load average, RAM usage, Linux PSI pressure,
  * and Nethermind's own resident memory footprint directly from `/proc`.
  */
+export type RawHostProcBundle = {
+  statRaw: string | null
+  memRaw: string | null
+  loadavgRaw: string | null
+  cpuPsiRaw: string | null
+  memPsiRaw: string | null
+  ioPsiRaw: string | null
+  nethermindRssBytes: number | null
+}
+
+/**
+ * Build a single POSIX shell command to read real host `/proc` metrics from
+ * inside the subcontainer (bypassing LXCFS per-container `/proc/meminfo`
+ * virtualization in the outer service container) plus Nethermind's exact VmRSS.
+ */
+export function buildHostProcSampleCommand(): string[] {
+  const script = [
+    'echo "===STAT==="',
+    'head -n 1 /proc/stat 2>/dev/null || true',
+    'echo "===MEMINFO==="',
+    'grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached):" /proc/meminfo 2>/dev/null || true',
+    'echo "===LOADAVG==="',
+    'cat /proc/loadavg 2>/dev/null || true',
+    'echo "===PSI_CPU==="',
+    'cat /proc/pressure/cpu 2>/dev/null || true',
+    'echo "===PSI_MEM==="',
+    'cat /proc/pressure/memory 2>/dev/null || true',
+    'echo "===PSI_IO==="',
+    'cat /proc/pressure/io 2>/dev/null || true',
+    'echo "===RSS==="',
+    'for p in /proc/[0-9]*; do',
+    '  [ -r "$p/comm" ] && [ -r "$p/cmdline" ] || continue',
+    '  [ "$(cat "$p/comm" 2>/dev/null)" = "nethermind" ] || continue',
+    '  cmd=$(tr "\\000" " " < "$p/cmdline" 2>/dev/null)',
+    '  case "$cmd" in',
+    '    "/nethermind/nethermind"*"--config=mainnet"*) grep "^VmRSS:" "$p/status" 2>/dev/null; break ;;',
+    '  esac',
+    'done',
+  ].join('\n')
+  return ['sh', '-c', script]
+}
+
+export function parseRawHostProcBundle(stdout: string): RawHostProcBundle {
+  const sections: Record<string, string[]> = {}
+  let current: string | null = null
+  for (const line of stdout.split('\n')) {
+    const marker = /^===([A-Z_]+)===$/.exec(line.trim())
+    if (marker) {
+      current = marker[1]
+      sections[current] = []
+    } else if (current) {
+      sections[current].push(line)
+    }
+  }
+  const get = (key: string): string | null => {
+    const text = (sections[key] ?? []).join('\n').trim()
+    return text.length > 0 ? text : null
+  }
+  const rssRaw = get('RSS')
+  const rssMatch = rssRaw ? /^VmRSS:\s+(\d+)\s+kB/m.exec(rssRaw) : null
+  return {
+    statRaw: get('STAT'),
+    memRaw: get('MEMINFO'),
+    loadavgRaw: get('LOADAVG'),
+    cpuPsiRaw: get('PSI_CPU'),
+    memPsiRaw: get('PSI_MEM'),
+    ioPsiRaw: get('PSI_IO'),
+    nethermindRssBytes: rssMatch ? Number(rssMatch[1]) * 1024 : null,
+  }
+}
+
+export function parseLoadavg(content: string): [number, number] | null {
+  const parts = content.trim().split(/\s+/)
+  if (parts.length < 2) return null
+  const load1m = Number(parts[0])
+  const load5m = Number(parts[1])
+  if (!Number.isFinite(load1m) || !Number.isFinite(load5m)) return null
+  return [load1m, load5m]
+}
+
+/**
+ * Samples host CPU utilization, load average, RAM usage, Linux PSI pressure,
+ * and Nethermind's own resident memory footprint.
+ */
 export class SystemResourceSampler {
   private prevStat: ProcStatSample | null = null
   private consecutiveHighCpu = 0
 
-  async sample(procRoot = '/proc'): Promise<SystemResourceSnapshot> {
-    const [
-      statRaw,
-      memRaw,
-      cpuPsiRaw,
-      memPsiRaw,
-      ioPsiRaw,
-      nethermindRssBytes,
-    ] = await Promise.all([
-      readTrimmed(join(procRoot, 'stat')),
-      readTrimmed(join(procRoot, 'meminfo')),
-      readTrimmed(join(procRoot, 'pressure/cpu')),
-      readTrimmed(join(procRoot, 'pressure/memory')),
-      readTrimmed(join(procRoot, 'pressure/io')),
-      readProcessRssBytes(procRoot),
-    ])
-
+  sampleFromRaw(raw: RawHostProcBundle): SystemResourceSnapshot {
     let cpuUsedPct: number | null = null
     let cpuIowaitPct: number | null = null
-    const currentStat = statRaw ? parseProcStat(statRaw) : null
+    const currentStat = raw.statRaw ? parseProcStat(raw.statRaw) : null
     if (currentStat) {
       if (this.prevStat) {
         const dTotal = currentStat.total - this.prevStat.total
@@ -729,8 +797,9 @@ export class SystemResourceSampler {
       this.consecutiveHighCpu = 0
     }
 
-    const mem = memRaw ? parseMeminfo(memRaw) : null
-    const [load1m, load5m] = loadavg()
+    const mem = raw.memRaw ? parseMeminfo(raw.memRaw) : null
+    const parsedLoad = raw.loadavgRaw ? parseLoadavg(raw.loadavgRaw) : null
+    const [load1m, load5m] = parsedLoad ?? loadavg()
     const cpuCount = Math.max(1, availableParallelism())
 
     return {
@@ -742,12 +811,42 @@ export class SystemResourceSampler {
       memTotalBytes: mem?.totalBytes ?? null,
       memAvailableBytes: mem?.availableBytes ?? null,
       memUsedPct: mem?.usedPct ?? null,
-      nethermindRssBytes,
-      cpuPsi: cpuPsiRaw ? parsePsi(cpuPsiRaw) : null,
-      memPsi: memPsiRaw ? parsePsi(memPsiRaw) : null,
-      ioPsi: ioPsiRaw ? parsePsi(ioPsiRaw) : null,
+      nethermindRssBytes: raw.nethermindRssBytes,
+      cpuPsi: raw.cpuPsiRaw ? parsePsi(raw.cpuPsiRaw) : null,
+      memPsi: raw.memPsiRaw ? parsePsi(raw.memPsiRaw) : null,
+      ioPsi: raw.ioPsiRaw ? parsePsi(raw.ioPsiRaw) : null,
       sustainedHighCpu: this.consecutiveHighCpu >= 2,
     }
+  }
+
+  async sample(procRoot = '/proc'): Promise<SystemResourceSnapshot> {
+    const [
+      statRaw,
+      memRaw,
+      loadavgRaw,
+      cpuPsiRaw,
+      memPsiRaw,
+      ioPsiRaw,
+      nethermindRssBytes,
+    ] = await Promise.all([
+      readTrimmed(join(procRoot, 'stat')),
+      readTrimmed(join(procRoot, 'meminfo')),
+      readTrimmed(join(procRoot, 'loadavg')),
+      readTrimmed(join(procRoot, 'pressure/cpu')),
+      readTrimmed(join(procRoot, 'pressure/memory')),
+      readTrimmed(join(procRoot, 'pressure/io')),
+      readProcessRssBytes(procRoot),
+    ])
+
+    return this.sampleFromRaw({
+      statRaw,
+      memRaw,
+      loadavgRaw,
+      cpuPsiRaw,
+      memPsiRaw,
+      ioPsiRaw,
+      nethermindRssBytes,
+    })
   }
 }
 

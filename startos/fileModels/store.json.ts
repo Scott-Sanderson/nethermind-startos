@@ -6,6 +6,10 @@ export const storeJson = FileHelper.json(
   { base: sdk.volumes.config, subpath: 'store.json' },
   z.looseObject({
     storage: z.string().nullable().catch(null),
+    memoryProfile: z
+      .enum(['shared', 'low-ram', 'dedicated'])
+      .nullable()
+      .catch(null),
     history: z.enum(['rolling', 'post-merge', 'full']).catch('rolling'),
     executionPort: port(30303),
     executionPeers: z.number().int().min(1).max(200).catch(50),
