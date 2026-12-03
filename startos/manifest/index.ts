@@ -17,7 +17,7 @@ export const manifest = setupManifest({
   volumes: ['config', 'chain', 'engine-auth'],
   images: {
     nethermind: {
-      source: { dockerTag: 'nethermind/nethermind:2.2.2' },
+      source: { dockerTag: 'nethermind/nethermind:2.3.0' },
       arch: ['x86_64', 'aarch64'],
       emulateMissing: false,
     },

@@ -58,11 +58,12 @@ export type MemoryProfile = 'shared' | 'low-ram' | 'dedicated'
 export type MemoryBudget = {
   profile: MemoryProfile
   containerRamBytes: number
-  memoryHintBytes: number
+  dbSharedBlockCacheBytes: number
+  dbStateRowCacheBytes: number
   pruningCacheMb: number
   pruningDirtyCacheMb: number
   flatBlockCacheBytes: number
-  flatTrieCacheBytes: number
+  flatCompressedNodeBufferBytes: number
   flatArenaPageCacheBytes: number
   flatMaxInMemorySnapshotBytes: number
   blocksPreWarming: 'Block' | 'BlockAndMempool'
@@ -90,8 +91,8 @@ export function isPreferredRam(): boolean {
 }
 
 /**
- * Compute Nethermind native DB (`Init.MemoryHint`, `Pruning.*`, `FlatDb.*`),
- * execution/TxPool/GC-decommit knobs, and `.NET 10` GC (`DOTNET_gcServer`,
+ * Compute Nethermind 2.3+ native DB (`Db.*`, `Pruning.*`, `FlatDb.*`),
+ * execution/TxPool/GC-decommit knobs, and `.NET 11` GC (`DOTNET_gcServer`,
  * `DOTNET_GCDynamicAdaptationMode` / DATAS, `DOTNET_GCHeapHardLimit` in hex,
  * `DOTNET_GCConserveMemory`, `MALLOC_ARENA_MAX`) limits for the chosen memory
  * profile.
@@ -110,16 +111,16 @@ export function computeMemoryBudget(
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
 
   if (profile === 'low-ram') {
-    const memoryHintBytes = roundMiB(1.5 * GiB)
     const dotnetGcHardLimitBytes = roundMiB(3.5 * GiB)
     return {
       profile,
       containerRamBytes,
-      memoryHintBytes,
+      dbSharedBlockCacheBytes: 256 * MiB,
+      dbStateRowCacheBytes: 64 * MiB,
       pruningCacheMb: 384,
       pruningDirtyCacheMb: 256,
       flatBlockCacheBytes: 256 * MiB,
-      flatTrieCacheBytes: 128 * MiB,
+      flatCompressedNodeBufferBytes: 128 * MiB,
       flatArenaPageCacheBytes: 512 * MiB,
       flatMaxInMemorySnapshotBytes: 256 * MiB,
       blocksPreWarming: 'Block',
@@ -136,12 +137,7 @@ export function computeMemoryBudget(
   }
 
   if (profile === 'dedicated') {
-    const reservedBytes =
-      containerRamBytes >= PREFERRED_RAM_BYTES ? 8 * GiB : 6 * GiB
-    const effectiveBytes = Math.max(0, containerRamBytes - reservedBytes)
-    const memoryHintBytes = roundMiB(
-      Math.min(16 * GiB, Math.max(4 * GiB, Math.floor(effectiveBytes * 0.45))),
-    )
+    const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
     const gcCapBytes = roundMiB(
       Math.min(
         16 * GiB,
@@ -154,20 +150,17 @@ export function computeMemoryBudget(
     return {
       profile,
       containerRamBytes,
-      memoryHintBytes,
-      pruningCacheMb:
-        containerRamBytes >= PREFERRED_RAM_BYTES
-          ? 4000
-          : containerRamBytes >= HIGH_RAM_BYTES
-            ? 2048
-            : 1024,
+      dbSharedBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
+      dbStateRowCacheBytes: preferred ? 512 * MiB : 256 * MiB,
+      pruningCacheMb: preferred
+        ? 4000
+        : containerRamBytes >= HIGH_RAM_BYTES
+          ? 2048
+          : 1024,
       pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 1536 : 768,
-      flatBlockCacheBytes:
-        containerRamBytes >= PREFERRED_RAM_BYTES ? 2 * GiB : 1 * GiB,
-      flatTrieCacheBytes:
-        containerRamBytes >= PREFERRED_RAM_BYTES ? 1 * GiB : 512 * MiB,
-      flatArenaPageCacheBytes:
-        containerRamBytes >= PREFERRED_RAM_BYTES ? 4 * GiB : 2 * GiB,
+      flatBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
+      flatCompressedNodeBufferBytes: preferred ? 1 * GiB : 512 * MiB,
+      flatArenaPageCacheBytes: preferred ? 4 * GiB : 2 * GiB,
       flatMaxInMemorySnapshotBytes: 0,
       blocksPreWarming: 'BlockAndMempool',
       mergeCollectionsPerDecommit: 25,
@@ -185,16 +178,16 @@ export function computeMemoryBudget(
   // Default: 'shared' — balanced for 32 GB+ StartOS servers running Ethereum
   // alongside other services (Bitcoin, Electrs/Fulcrum, Mempool, etc.).
   const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
-  const memoryHintBytes = roundMiB(preferred ? 3 * GiB : 2 * GiB)
   const dotnetGcHardLimitBytes = roundMiB(preferred ? 6 * GiB : 4.5 * GiB)
   return {
     profile: 'shared',
     containerRamBytes,
-    memoryHintBytes,
+    dbSharedBlockCacheBytes: preferred ? 512 * MiB : 384 * MiB,
+    dbStateRowCacheBytes: 128 * MiB,
     pruningCacheMb: preferred ? 1024 : 640,
     pruningDirtyCacheMb: preferred ? 512 : 384,
     flatBlockCacheBytes: preferred ? 512 * MiB : 384 * MiB,
-    flatTrieCacheBytes: preferred ? 256 * MiB : 192 * MiB,
+    flatCompressedNodeBufferBytes: preferred ? 512 * MiB : 256 * MiB,
     flatArenaPageCacheBytes: preferred ? 1 * GiB : 768 * MiB,
     flatMaxInMemorySnapshotBytes: preferred ? 512 * MiB : 384 * MiB,
     blocksPreWarming: 'Block',

@@ -297,7 +297,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
     const budget = computeMemoryBudget(config.memoryProfile)
     const syncThreads = computeSyncThreads()
     console.info(
-      `Nethermind resource budget (${budget.profile}): container RAM ${formatStorageSize(budget.containerRamBytes)}, Init.MemoryHint ${formatStorageSize(budget.memoryHintBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Pruning.DirtyCacheMb ${budget.pruningDirtyCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, FlatDb.ArenaPageCache ${formatStorageSize(budget.flatArenaPageCacheBytes)}, Blocks.PreWarming=${budget.blocksPreWarming}, Merge.CollectionsPerDecommit=${budget.mergeCollectionsPerDecommit}, TxPool.Size=${budget.txPoolSize}, TxPool.BlobCacheSize=${budget.txPoolBlobCacheSize}, DOTNET_gcServer=${budget.dotnetGcServer}, DATAS=${budget.dotnetGcDynamicAdaptationMode}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, MALLOC_ARENA_MAX=${budget.mallocArenaMax}, Sync.MaxProcessingThreads ${syncThreads}`,
+      `Nethermind resource budget (${budget.profile}): container RAM ${formatStorageSize(budget.containerRamBytes)}, Db.SharedBlockCache ${formatStorageSize(budget.dbSharedBlockCacheBytes)}, Db.StateRowCache ${formatStorageSize(budget.dbStateRowCacheBytes)}, Pruning.CacheMb ${budget.pruningCacheMb} MB, Pruning.DirtyCacheMb ${budget.pruningDirtyCacheMb} MB, FlatDb.BlockCache ${formatStorageSize(budget.flatBlockCacheBytes)}, FlatDb.CompressedNodeBuffer ${formatStorageSize(budget.flatCompressedNodeBufferBytes)}, FlatDb.ArenaPageCache ${formatStorageSize(budget.flatArenaPageCacheBytes)}, Blocks.PreWarming=${budget.blocksPreWarming}, Merge.CollectionsPerDecommit=${budget.mergeCollectionsPerDecommit}, TxPool.Size=${budget.txPoolSize}, TxPool.BlobCacheSize=${budget.txPoolBlobCacheSize}, DOTNET_gcServer=${budget.dotnetGcServer}, DATAS=${budget.dotnetGcDynamicAdaptationMode}, DOTNET_GCHeapHardLimit ${formatStorageSize(budget.dotnetGcHardLimitBytes)} (${budget.dotnetGcHardLimitHex}), ConserveMemory=${budget.dotnetGcConserveMemory}, MALLOC_ARENA_MAX=${budget.mallocArenaMax}, Sync.MaxProcessingThreads ${syncThreads}`,
     )
 
     const adminPort = config.executionPort === 8546 ? 8547 : 8546
@@ -379,7 +379,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
 
     const history =
       config.history === 'rolling'
-        ? ['--History.Pruning=Rolling', '--History.RetentionEpochs=33024']
+        ? ['--History.Pruning=Rolling']
         : config.history === 'post-merge'
           ? [
               '--Sync.AncientBodiesBarrier=15537394',
@@ -412,11 +412,12 @@ export const main = sdk.setupMain(async ({ effects }) =>
             '/nethermind/nethermind',
             '--config=mainnet',
             '--data-dir=/chain/nethermind',
-            `--Init.MemoryHint=${budget.memoryHintBytes}`,
+            `--Db.SharedBlockCacheSize=${budget.dbSharedBlockCacheBytes}`,
+            `--Db.StateDbRowCacheSize=${budget.dbStateRowCacheBytes}`,
             `--Pruning.CacheMb=${budget.pruningCacheMb}`,
             `--Pruning.DirtyCacheMb=${budget.pruningDirtyCacheMb}`,
             `--FlatDb.BlockCacheSizeBudget=${budget.flatBlockCacheBytes}`,
-            `--FlatDb.TrieCacheMemoryBudget=${budget.flatTrieCacheBytes}`,
+            `--FlatDb.CompressedNodeRecordBufferMemoryBudget=${budget.flatCompressedNodeBufferBytes}`,
             `--FlatDb.PersistedSnapshotArenaPageCacheBytes=${budget.flatArenaPageCacheBytes}`,
             ...(budget.flatMaxInMemorySnapshotBytes > 0
               ? [
