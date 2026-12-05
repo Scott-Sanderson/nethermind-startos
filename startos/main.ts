@@ -24,8 +24,10 @@ import {
   rpc,
   storageReady,
   usedPercent,
+  walletRpcUpstreamPort,
 } from './utils'
 import { SessionStatsTracker } from './explorer'
+import { runWalletRpcProxy } from './walletRpcProxy'
 
 const DISK_STALE_MS = 15 * 60_000
 
@@ -120,6 +122,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
     )
 
     const adminPort = adminRpcPort(config.executionPort)
+    const rpcUpstreamPort = walletRpcUpstreamPort(config.executionPort)
     const base = sdk.Mounts.of().mountVolume({
       volumeId: 'engine-auth',
       subpath: null,
@@ -218,8 +221,8 @@ export const main = sdk.setupMain(async ({ effects }) =>
             `--Network.DiscoveryPort=${config.executionPort}`,
             `--Network.MaxActivePeers=${config.executionPeers}`,
             '--JsonRpc.Enabled=true',
-            '--JsonRpc.Host=0.0.0.0',
-            `--JsonRpc.Port=${WALLET_RPC_PORT}`,
+            '--JsonRpc.Host=127.0.0.1',
+            `--JsonRpc.Port=${rpcUpstreamPort}`,
             '--JsonRpc.EnabledModules=Eth,Net,Web3',
             `--JsonRpc.AdditionalRpcUrls=http://127.0.0.1:${adminPort}|http|admin;txpool`,
             '--JsonRpc.EngineHost=0.0.0.0',
@@ -260,6 +263,30 @@ export const main = sdk.setupMain(async ({ effects }) =>
         },
         requires: ['prepare-execution'],
       })
+      .addDaemon('wallet-rpc-proxy', {
+        subcontainer: null,
+        uses: { listenPort: WALLET_RPC_PORT, upstreamPort: rpcUpstreamPort },
+        exec: {
+          fn: async (_sub, abort) => {
+            await runWalletRpcProxy({
+              effects,
+              listenPort: WALLET_RPC_PORT,
+              upstreamPort: rpcUpstreamPort,
+              abort,
+            })
+            return null
+          },
+        },
+        ready: {
+          display: i18n('Wallet RPC'),
+          fn: () =>
+            sdk.healthCheck.checkPortListening(effects, WALLET_RPC_PORT, {
+              successMessage: i18n('Wallet RPC is ready'),
+              errorMessage: i18n('Waiting for Wallet RPC'),
+            }),
+        },
+        requires: ['nethermind'],
+      })
       .addHealthCheck('execution-sync', {
         ready: {
           display: i18n('Execution Sync'),
@@ -270,7 +297,7 @@ export const main = sdk.setupMain(async ({ effects }) =>
           }),
           fn: async () => {
             try {
-              const syncing = await rpc('eth_syncing')
+              const syncing = await rpc('eth_syncing', [], rpcUpstreamPort)
               syncConsecutiveErrors = 0
               const snap = syncProgress.snapshot()
 
@@ -393,7 +420,11 @@ export const main = sdk.setupMain(async ({ effects }) =>
               }
 
               const latest = asObject(
-                await rpc('eth_getBlockByNumber', ['latest', false]),
+                await rpc(
+                  'eth_getBlockByNumber',
+                  ['latest', false],
+                  rpcUpstreamPort,
+                ),
               )
               const timestamp = parseHexNumber(latest?.timestamp)
               const blockNumber = parseHexNumber(latest?.number)

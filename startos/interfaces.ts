@@ -37,7 +37,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
     id: WALLET_RPC_HOST_ID,
     name: i18n('Wallet RPC'),
     description: i18n(
-      'Ethereum JSON-RPC for trusted wallets and applications.',
+      'Authenticated Ethereum JSON-RPC for wallets. Run Actions → Wallet RPC → Show Wallet RPC URL for your tokenized URL.',
     ),
     type: 'api',
     masked: false,

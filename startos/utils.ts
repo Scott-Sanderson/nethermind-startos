@@ -33,6 +33,9 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g
 export const adminRpcPort = (executionPort: number) =>
   executionPort === 8546 ? 8547 : 8546
 
+export const walletRpcUpstreamPort = (executionPort: number) =>
+  executionPort === 8548 ? 8549 : 8548
+
 export const formatHostPort = (host: string, port: number | string) =>
   `${isIPv6(host) ? `[${host}]` : host}:${port}`
 
@@ -54,8 +57,8 @@ export function asObject(value: unknown): Record<string, unknown> | null {
 
 export async function rpc(
   method: string,
-  params: unknown[] = [],
-  port = WALLET_RPC_PORT,
+  params: unknown[],
+  port: number,
 ): Promise<unknown> {
   const response = await fetch(`http://127.0.0.1:${port}`, {
     method: 'POST',

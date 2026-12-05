@@ -3,7 +3,7 @@ import { LangDict } from './default'
 export default {
   es_ES: {
     '0': 'RPC de cartera',
-    '1': 'JSON-RPC de Ethereum para carteras y aplicaciones de confianza.',
+    '1': 'JSON-RPC de Ethereum autenticado para carteras. Ejecute Acciones → Wallet RPC → Mostrar URL de Wallet RPC para obtener su URL con token.',
     '2': 'Identidad del cliente',
     '3': 'TCP de pares de ejecución y UDP de descubrimiento.',
     '4': 'Elija un almacenamiento con escritura (SSD de 2 TB+ recomendado) y un perfil de memoria antes de iniciar Nethermind. 32 GB de RAM es el mínimo recomendado para Ethereum Mainnet (64 GB si ejecuta otros servicios pesados); revise el aviso de RAM en Ajustes.',
@@ -167,10 +167,32 @@ export default {
     '150': 'Tarifa base',
     '151':
       'La unidad de datos de StartOS solo tiene ${total} de capacidad total; el historial elegido necesita al menos ${need}. Elija un historial más corto o seleccione un volumen compartido más grande.',
+    '152': 'Wallet RPC está listo',
+    '153': 'Esperando a Wallet RPC',
+    '154':
+      'Pégala en tu cartera como URL RPC personalizada de Ethereum Mainnet (requiere confiar en la CA raíz de StartOS para direcciones locales).',
+    '155':
+      'URL RPC HTTP sin cifrar para clientes en una red local de confianza que no puedan confiar en la CA raíz de StartOS.',
+    '156':
+      'No hay direcciones externas activadas en Wallet RPC. Active una dirección en Interfaces → Wallet RPC y luego añada `/<token>` al final.',
+    '157': 'Mostrar URL de Wallet RPC',
+    '158':
+      'Muestra las URL de conexión autenticadas de Wallet RPC para pegarlas en carteras de Ethereum (MetaMask, Rabby, Frame, Rainbow, Foundry y carteras móviles).',
+    '159': 'URL de Wallet RPC',
+    '160':
+      'Copie una de las siguientes URL en su cartera como red personalizada de Ethereum Mainnet (ID de cadena **1**, moneda **ETH**). Trate la URL como un secreto: cualquiera que la tenga puede consultar su nodo y difundir transacciones firmadas.',
+    '161': 'Rotar token de Wallet RPC',
+    '162':
+      'Genera de inmediato un nuevo token aleatorio de acceso a Wallet RPC sin reiniciar Nethermind.',
+    '163':
+      'Esto invalida de inmediato su URL actual de Wallet RPC y desconecta las carteras o aplicaciones que la utilicen. Nethermind no se reinicia.',
+    '164': 'Token de Wallet RPC rotado',
+    '165':
+      'Su URL anterior de Wallet RPC ya no es válida. Actualice sus carteras con una de las nuevas URL a continuación (ID de cadena **1**, moneda **ETH**).',
   },
   de_DE: {
     '0': 'Wallet-RPC',
-    '1': 'Ethereum-JSON-RPC für vertrauenswürdige Wallets und Anwendungen.',
+    '1': 'Authentifiziertes Ethereum-JSON-RPC für Wallets. Führen Sie Aktionen → Wallet-RPC → Wallet-RPC-URL anzeigen aus, um Ihre URL mit Token zu erhalten.',
     '2': 'Client-Identität',
     '3': 'TCP für Ausführungs-Peers und UDP für Discovery.',
     '4': 'Wählen Sie einen beschreibbaren Blockchain-Speicher (2-TB+-SSD empfohlen) und ein Speicherprofil, bevor Sie Nethermind starten. 32 GB RAM sind das empfohlene Minimum für Ethereum Mainnet (64 GB, wenn Sie weitere ressourcenintensive Dienste betreiben); beachten Sie den RAM-Hinweis in den Einstellungen.',
@@ -335,10 +357,32 @@ export default {
     '150': 'Basisgebühr',
     '151':
       'Das StartOS-Datenlaufwerk hat nur ${total} Gesamtkapazität; der gewählte Verlauf benötigt mindestens ${need}. Wählen Sie einen kürzeren Verlauf oder ein größeres freigegebenes Volume.',
+    '152': 'Wallet-RPC ist bereit',
+    '153': 'Warte auf Wallet-RPC',
+    '154':
+      'Als benutzerdefinierte Ethereum-Mainnet-RPC-URL in Ihre Wallet einfügen (erfordert für lokale Adressen Vertrauen in die StartOS-Stamm-CA).',
+    '155':
+      'Unverschlüsselte HTTP-RPC-URL für Clients in einem vertrauenswürdigen lokalen Netzwerk, die der StartOS-Stamm-CA nicht vertrauen können.',
+    '156':
+      'Derzeit sind keine externen Adressen für Wallet-RPC aktiviert. Aktivieren Sie eine Adresse unter Schnittstellen → Wallet-RPC und hängen Sie `/<token>` an.',
+    '157': 'Wallet-RPC-URL anzeigen',
+    '158':
+      'Zeigt die authentifizierten Wallet-RPC-Verbindungs-URLs zum Einfügen in Ethereum-Wallets (MetaMask, Rabby, Frame, Rainbow, Foundry und mobile Wallets).',
+    '159': 'Wallet-RPC-URL',
+    '160':
+      'Kopieren Sie eine der folgenden URLs als benutzerdefiniertes Ethereum-Mainnet-Netzwerk in Ihre Wallet (Chain-ID **1**, Währung **ETH**). Behandeln Sie die URL als Geheimnis — jeder mit dieser URL kann Ihren Node abfragen und signierte Transaktionen senden.',
+    '161': 'Wallet-RPC-Token rotieren',
+    '162':
+      'Erzeugt sofort ein neues zufälliges Wallet-RPC-Zugriffstoken, ohne Nethermind neu zu starten.',
+    '163':
+      'Dies macht Ihre aktuelle Wallet-RPC-URL sofort ungültig und trennt alle Wallets und Apps, die sie verwenden. Nethermind wird nicht neu gestartet.',
+    '164': 'Wallet-RPC-Token rotiert',
+    '165':
+      'Ihre vorherige Wallet-RPC-URL ist nun ungültig. Aktualisieren Sie Ihre Wallets mit einer der neuen URLs unten (Chain-ID **1**, Währung **ETH**).',
   },
   pl_PL: {
     '0': 'Wallet RPC',
-    '1': 'Ethereum JSON-RPC dla zaufanych portfeli i aplikacji.',
+    '1': 'Uwierzytelnione Ethereum JSON-RPC dla portfeli. Uruchom Akcje → Wallet RPC → Pokaż adres URL Wallet RPC, aby uzyskać adres z tokenem.',
     '2': 'Tożsamość klienta',
     '3': 'TCP dla peerów wykonawczych i UDP dla wykrywania.',
     '4': 'Przed uruchomieniem Nethermind wybierz zapisywalny magazyn blockchain (zalecany SSD 2 TB+) i profil pamięci. Zalecane minimum dla Ethereum Mainnet to 32 GB RAM (64 GB, jeśli uruchamiasz inne wymagające usługi); zapoznaj się z ostrzeżeniem o RAM w Ustawieniach.',
@@ -502,10 +546,32 @@ export default {
     '150': 'Opłata bazowa',
     '151':
       'Dysk danych StartOS ma tylko ${total} całkowitej pojemności; wybrana historia wymaga co najmniej ${need}. Wybierz krótszą historię lub większy wolumen współdzielony.',
+    '152': 'Wallet RPC jest gotowy',
+    '153': 'Oczekiwanie na Wallet RPC',
+    '154':
+      'Wklej do portfela jako własny adres RPC Ethereum Mainnet (dla adresów lokalnych wymaga zaufania głównemu certyfikatowi CA StartOS).',
+    '155':
+      'Nieszyfrowany adres HTTP RPC dla klientów w zaufanej sieci lokalnej, które nie mogą zaufać głównemu certyfikatowi CA StartOS.',
+    '156':
+      'Żaden zewnętrzny adres nie jest obecnie włączony w Wallet RPC. Włącz adres w Interfejsy → Wallet RPC, a następnie dopisz `/<token>`.',
+    '157': 'Pokaż adres URL Wallet RPC',
+    '158':
+      'Wyświetla uwierzytelnione adresy URL połączenia Wallet RPC do wklejenia w portfelach Ethereum (MetaMask, Rabby, Frame, Rainbow, Foundry i portfelach mobilnych).',
+    '159': 'Adres URL Wallet RPC',
+    '160':
+      'Skopiuj jeden z poniższych adresów URL do portfela jako własną sieć Ethereum Mainnet (ID łańcucha **1**, waluta **ETH**). Traktuj ten adres jak tajne hasło — każdy, kto go zna, może odpytywać Twój węzeł i rozgłaszać podpisane transakcje.',
+    '161': 'Zmień token Wallet RPC',
+    '162':
+      'Natychmiast generuje nowy losowy token dostępu Wallet RPC bez ponownego uruchamiania Nethermind.',
+    '163':
+      'Natychmiast unieważnia bieżący adres URL Wallet RPC i rozłącza wszystkie korzystające z niego portfele i aplikacje. Nethermind nie jest ponownie uruchamiany.',
+    '164': 'Token Wallet RPC został zmieniony',
+    '165':
+      'Poprzedni adres URL Wallet RPC jest już nieważny. Zaktualizuj swoje portfele jednym z poniższych nowych adresów URL (ID łańcucha **1**, waluta **ETH**).',
   },
   fr_FR: {
     '0': 'RPC de portefeuille',
-    '1': 'JSON-RPC Ethereum pour les portefeuilles et applications de confiance.',
+    '1': 'JSON-RPC Ethereum authentifié pour les portefeuilles. Lancez Actions → RPC de portefeuille → Afficher l’URL RPC de portefeuille pour obtenir votre URL avec jeton.',
     '2': 'Identité du client',
     '3': 'TCP pour les pairs d’exécution et UDP pour la découverte.',
     '4': 'Choisissez un stockage accessible en écriture (SSD de 2 To+ recommandé) et un profil mémoire avant de démarrer Nethermind. 32 Go de RAM sont le minimum recommandé pour Ethereum Mainnet (64 Go si vous exécutez d’autres services lourds) ; consultez l’avertissement RAM dans Paramètres.',
@@ -670,5 +736,27 @@ export default {
     '150': 'Frais de base',
     '151':
       'Le disque de données StartOS a une capacité totale de seulement ${total} ; l’historique choisi nécessite au moins ${need}. Choisissez un historique plus court ou un volume partagé plus grand.',
+    '152': 'Le RPC de portefeuille est prêt',
+    '153': 'En attente du RPC de portefeuille',
+    '154':
+      'À coller dans votre portefeuille comme URL RPC personnalisée Ethereum Mainnet (nécessite de faire confiance à l’autorité de certification racine StartOS pour les adresses locales).',
+    '155':
+      'URL RPC HTTP en clair pour les clients sur un réseau local de confiance ne pouvant pas faire confiance à l’autorité racine StartOS.',
+    '156':
+      'Aucune adresse externe n’est actuellement activée sur RPC de portefeuille. Activez une adresse dans Interfaces → RPC de portefeuille, puis ajoutez `/<token>` à la fin.',
+    '157': 'Afficher l’URL RPC de portefeuille',
+    '158':
+      'Affiche les URL de connexion authentifiées RPC de portefeuille à coller dans les portefeuilles Ethereum (MetaMask, Rabby, Frame, Rainbow, Foundry et portefeuilles mobiles).',
+    '159': 'URL RPC de portefeuille',
+    '160':
+      'Copiez l’une des URL ci-dessous dans votre portefeuille comme réseau personnalisé Ethereum Mainnet (ID de chaîne **1**, devise **ETH**). Traitez cette URL comme un secret : toute personne la possédant peut interroger votre nœud et diffuser des transactions signées.',
+    '161': 'Renouveler le jeton RPC de portefeuille',
+    '162':
+      'Génère immédiatement un nouveau jeton d’accès aléatoire RPC de portefeuille sans redémarrer Nethermind.',
+    '163':
+      'Cela invalide immédiatement votre URL RPC de portefeuille actuelle et déconnecte tous les portefeuilles et applications qui l’utilisent. Nethermind ne redémarre pas.',
+    '164': 'Jeton RPC de portefeuille renouvelé',
+    '165':
+      'Votre ancienne URL RPC de portefeuille n’est plus valide. Mettez à jour vos portefeuilles avec l’une des nouvelles URL ci-dessous (ID de chaîne **1**, devise **ETH**).',
   },
 } satisfies Record<string, LangDict>

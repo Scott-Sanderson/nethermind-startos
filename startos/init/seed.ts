@@ -9,10 +9,14 @@ import { storageReady } from '../utils'
 export const seed = sdk.setupOnInit(async (effects) => {
   await storeJson.merge(effects, {})
 
-  let jwtSecret = await storeJson.read((s) => s.jwtSecret).once()
-  if (!jwtSecret) {
-    jwtSecret = randomBytes(32).toString('hex')
-    await storeJson.merge(effects, { jwtSecret })
+  const stored = await storeJson.read().once()
+  const updates: { jwtSecret?: string; walletRpcToken?: string } = {}
+  const jwtSecret = stored?.jwtSecret || randomBytes(32).toString('hex')
+  if (!stored?.jwtSecret) updates.jwtSecret = jwtSecret
+  if (!stored?.walletRpcToken)
+    updates.walletRpcToken = randomBytes(32).toString('hex')
+  if (Object.keys(updates).length > 0) {
+    await storeJson.merge(effects, updates)
   }
   await writeFile(sdk.volumes['engine-auth'].subpath('jwt.hex'), jwtSecret, {
     mode: 0o644,

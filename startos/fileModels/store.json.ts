@@ -16,5 +16,6 @@ export const storeJson = FileHelper.json(
     executionPeers: z.number().int().min(1).max(200).catch(50),
     fullySynced: z.boolean().catch(false),
     jwtSecret: z.string().nullable().catch(null),
+    walletRpcToken: z.string().nullable().catch(null),
   }),
 )

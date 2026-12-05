@@ -55,7 +55,7 @@ Three package volumes plus an optional StartOS shared volume separate settings, 
 
 | Volume        | Mount point        | Purpose                                                          |
 | ------------- | ------------------ | ---------------------------------------------------------------- |
-| `config`      | not mounted        | `store.json` (settings and the Engine API secret)                |
+| `config`      | not mounted        | `store.json` (settings, Engine API secret, and Wallet RPC token) |
 | `engine-auth` | `/run/engine-auth` | `jwt.hex` (mode `0644`), read-only here; mounted by consensus clients |
 | `chain`       | `/chain`           | Chain database when the StartOS data drive is selected           |
 
@@ -65,7 +65,7 @@ When a granted read/write shared volume is selected in Settings it is mounted at
 
 One package-owned JSON file holds every setting; Nethermind itself gets no configuration file.
 
-- **`config/store.json`** — `storage`, `memoryProfile`, `history`, `executionPort`, `executionPeers`, `fullySynced`, `jwtSecret`. Defaults are merged in on every init; invalid values fall back to their defaults. The Settings action writes the first five; the sync health check sets `fullySynced` once the node first reaches the chain head; init generates `jwtSecret` once if it is empty and never changes it afterwards. A hand edit survives; a changed setting restarts Nethermind, since the daemon is rebuilt from this file.
+- **`config/store.json`** — `storage`, `memoryProfile`, `history`, `executionPort`, `executionPeers`, `fullySynced`, `jwtSecret`, `walletRpcToken`. Defaults are merged in on every init; invalid values fall back to their defaults. The Settings action writes the first five; the sync health check sets `fullySynced` once the node first reaches the chain head; init generates `jwtSecret` and `walletRpcToken` once if empty (`jwtSecret` never changes afterwards; `walletRpcToken` can be rotated live without restarting Nethermind). A hand edit survives; changing startup settings restarts Nethermind, since the daemon is rebuilt from this file.
 - **`engine-auth/jwt.hex`** — rewritten from `store.json`'s `jwtSecret` on every init. A hand edit is overwritten.
 - **Command-line flags and environment variables** listed under Image and Container Runtime are re-asserted on every start; there is no way to add flags or environment variables of your own.
 
@@ -75,15 +75,15 @@ None. Nethermind needs a separate Ethereum consensus client (such as Nimbus) to 
 
 ## Network Access and Interfaces
 
-Three bindings carry wallet RPC, the Engine API and peer traffic; a fourth listener stays on loopback.
+Three bindings carry wallet RPC, the Engine API and peer traffic; Nethermind's own JSON-RPC and admin listeners stay on loopback.
 
 | Interface         | Type  | Port                       | Purpose                                                                  |
 | ----------------- | ----- | -------------------------- | ------------------------------------------------------------------------ |
-| `wallet-rpc`      | `api` | 8545 (HTTP, StartOS TLS)   | JSON-RPC (`eth`, `net`, `web3`) with no application password             |
+| `wallet-rpc`      | `api` | 8545 (HTTP, StartOS TLS)   | Path-token-authenticated JSON-RPC (`eth`, `net`, `web3`) proxied by `wallet-rpc-proxy` to Nethermind on loopback (`127.0.0.1:8548`, or `8549` when the peer port is 8548) |
 | `engine-api`      | none  | 8551 (TCP)                 | Engine API for consensus clients over the StartOS bridge, JWT-authenticated with `jwt.hex`; bound but not exported |
 | `execution-peers` | `p2p` | `executionPort` (TCP+UDP), default 30303 | devp2p and discovery                                         |
 
-The admin RPC (`admin`, `txpool`) listens on `127.0.0.1:8546` (`8547` when the peer port is 8546); it is never bound or exported and serves only the health checks and Explorer actions. Changing the peer port in Settings releases the previous binding's external port reservation. The host keeps its domains, but public addresses must be enabled again on the new port.
+The `wallet-rpc-proxy` daemon runs inside the service runtime on port `8545` and requires the 256-bit secret path token (`/<token>`) generated in `config/store.json` (checked in constant time), forwarding authorized `POST` JSON-RPC requests to Nethermind's loopback listener (`127.0.0.1:8548`/`8549`) and handling CORS preflight (`OPTIONS`) for browser-extension wallets. The token is never placed in the exported `wallet-rpc` interface metadata; users retrieve the full tokenized URL from **Show Wallet RPC URL**. The admin RPC (`admin`, `txpool`) listens on `127.0.0.1:8546` (`8547` when the peer port is 8546); it is never bound or exported and serves only the health checks and Explorer actions. Changing the peer port in Settings releases the previous binding's external port reservation. The host keeps its domains, but public addresses must be enabled again on the new port.
 
 ## Installation and First-Run Flow
 
@@ -93,11 +93,13 @@ On every init the package merges `store.json` defaults, generates the Engine API
 
 ## Actions
 
-Three user-facing actions: one to configure, two read-only dashboards.
+Five user-facing actions: one to configure, two for Wallet RPC credentials, and two read-only dashboards.
 
 - **`configure`** (Settings) — run on first install and whenever storage, memory profile, history, peer port or peer limit needs to change. Writes `store.json`. Any change restarts Nethermind; saving unchanged values does nothing. Returns no result. Requires the StartOS data drive to have enough total space for the chosen history (750 GiB rolling, 1.3 TiB post-Merge, 1.8 TiB full), or that much free space when switching to it. Refuses an unavailable or read-only shared volume, a peer port of 8545 or 8551, or Dedicated Node when the service sees less than 24 GiB of RAM. Switching to different storage means a fresh sync, and switching to more history may. Safe to repeat.
+- **`show-wallet-rpc`** (Show Wallet RPC URL) — returns the masked, copyable, QR-enabled tokenized Wallet RPC URLs (`https://<host>:<port>/<token>` and any enabled HTTP equivalents) for pasting into Ethereum wallets. Changes nothing unless the token is absent; safe to repeat.
+- **`rotate-wallet-rpc-token`** (Rotate Wallet RPC Token) — generates a new random 256-bit Wallet RPC token in `store.json` and returns the new tokenized URLs. The proxy picks up the new token live, immediately invalidating the old URL without restarting Nethermind.
 - **`connected-peers`** (Connected Peers) — run to see who the node is peering with: client diversity, inbound/outbound counts, snap-capable peers, a per-peer table (client, OS/arch, direction, protocol, endpoint) and the node's enode. Reads loopback `admin_peers` and `admin_nodeInfo` only; changes nothing, returns in about a second, safe to repeat. Fails with a message while the admin RPC is not up yet.
-- **`ethereum-pulse`** (Ethereum Pulse) — run for a snapshot of the chain as this node sees it: head, safe and finalized blocks, base/priority/blob fees with 20-block sparklines, EIP-1559 burn, throughput and block builders over the last 16 blocks, local mempool depth, and a scorecard of blocks and transactions this process has validated since it started. Reads the wallet RPC and loopback `txpool_status`; makes about two dozen local RPC calls, changes nothing, safe to repeat. Shows a message instead while the node has no head block. The scorecard resets on every restart.
+- **`ethereum-pulse`** (Ethereum Pulse) — run for a snapshot of the chain as this node sees it: head, safe and finalized blocks, base/priority/blob fees with 20-block sparklines, EIP-1559 burn, throughput and block builders over the last 16 blocks, local mempool depth, and a scorecard of blocks and transactions this process has validated since it started. Reads loopback JSON-RPC (`eth_*` and `txpool_status`); makes about two dozen local RPC calls, changes nothing, safe to repeat. Shows a message instead while the node has no head block. The scorecard resets on every restart.
 
 ## Tasks
 
@@ -107,9 +109,10 @@ One critical task holds the service until it has somewhere to write and a memory
 
 ## Health Checks
 
-Five checks: daemon readiness, sync, peer reachability, peer count and disk space.
+Six checks: Engine API readiness, Wallet RPC proxy readiness, sync, peer reachability, peer count and disk space.
 
 - **`nethermind`** (Engine API) — TCP probe of port 8551, 120 s grace period. A failure past the grace period means the daemon did not come up: check the service log for a crash or an out-of-memory kill, and that the storage target is mounted read/write.
+- **`wallet-rpc-proxy`** (Wallet RPC) — TCP probe of port 8545 after `nethermind` is ready. Confirms the path-token-authenticated Wallet RPC proxy is listening.
 - **`execution-sync`** (Execution Sync) — `eth_syncing`, `eth_getBlockByNumber` and the sync-progress lines in Nethermind's log. Reports snap-sync phase percentages (with an ETA after two minutes of steady progress), block catch-up, state-node progress, and once caught up the head block, its age and the last block's processing time. "Waiting for consensus" means Nethermind is healthy but no consensus client is driving it, or the consensus client is still syncing: check the consensus package. One failed RPC call reports "busy"; two in a row report failure, usually a crashed or overloaded daemon. Posts a notification the first time sync completes.
 - **`peer-ports`** (Peer Network) — compares the assigned external port with the configured peer port, and the gateways publishing enabled public IPv4 and IPv6 addresses on `execution-peers` with the outbound gateway. It checks Nethermind's primary advertised IP (`admin_nodeInfo.ip`) when a matching gateway publishes an address of that family. Failure means StartOS assigned a different external port: set the external port on Peer Network to match. "Outbound only" is not a fault — no public IP is enabled for inbound peers. A gateway mismatch or a stale advertised IP waits for the user to finish switching gateways or to restart Nethermind once. Re-checks when the binding or outbound gateway changes. It does not probe reachability from outside.
 - **`peers`** (Peers) — inbound and outbound counts from `admin_peers`. Zero peers reports loading; fewer than five is flagged as low but still succeeds. Two consecutive admin RPC failures report failure.
@@ -126,7 +129,7 @@ Backups copy the `config` volume wholesale (`ofVolumes`) and nothing else.
 1. Ethereum Mainnet only; no testnets.
 2. No validator client or key management.
 3. No archive-state mode; history retention is limited to the three Settings options.
-4. Wallet RPC has no authentication and exposes only `eth`, `net` and `web3`; `admin`, `txpool` and `debug` are not reachable from outside the container.
+4. Wallet RPC authenticates requests via a secret URL path token (`/<token>`) rather than HTTP Basic auth (which browser-extension wallets reject) and exposes only `eth`, `net` and `web3`; `admin`, `txpool` and `debug` are not reachable from outside the container.
 5. Arbitrary Nethermind flags and configuration files are not supported.
 6. `Network.P2PPort` and `Network.DiscoveryPort` must match the external port assigned to Peer Network, because Nethermind advertises its listening port.
 7. No bandwidth limit.
@@ -158,12 +161,15 @@ interfaces:
   execution-peers: { type: p2p, port: 30303 }
 actions:
   - configure
+  - show-wallet-rpc
+  - rotate-wallet-rpc-token
   - connected-peers
   - ethereum-pulse
 tasks:
   - { action: configure, severity: critical }
 health_checks:
   - nethermind
+  - wallet-rpc-proxy
   - execution-sync
   - peer-ports
   - peers

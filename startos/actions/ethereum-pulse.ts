@@ -11,6 +11,7 @@ import {
   parseHexBigInt,
   parseHexNumber,
   rpc,
+  walletRpcUpstreamPort,
 } from '../utils'
 import {
   decodeBuilder,
@@ -83,15 +84,20 @@ export const ethereumPulse = sdk.Action.withoutInput(
   }),
   async () => {
     const store = await storeJson.read().once()
-    const adminPort = adminRpcPort(store?.executionPort ?? DEFAULT_P2P_PORT)
-    const optional = (method: string, params: unknown[] = [], port?: number) =>
-      rpc(method, params, port).catch(() => null)
+    const executionPort = store?.executionPort ?? DEFAULT_P2P_PORT
+    const walletPort = walletRpcUpstreamPort(executionPort)
+    const adminPort = adminRpcPort(executionPort)
+    const optional = (
+      method: string,
+      params: unknown[] = [],
+      port = walletPort,
+    ) => rpc(method, params, port).catch(() => null)
 
     let results: unknown[]
     try {
       results = await Promise.all([
-        rpc('eth_syncing'),
-        rpc('eth_getBlockByNumber', ['latest', false]),
+        rpc('eth_syncing', [], walletPort),
+        rpc('eth_getBlockByNumber', ['latest', false], walletPort),
         optional('eth_getBlockByNumber', ['safe', false]),
         optional('eth_getBlockByNumber', ['finalized', false]),
         optional('eth_feeHistory', ['0x14', 'latest', [50]]),
