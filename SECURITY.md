@@ -4,18 +4,11 @@ This policy covers the Nethermind StartOS package: the code in this repository, 
 carries, and how it configures and runs Nethermind. A vulnerability in Nethermind itself belongs
 with its upstream project; follow upstream's own security policy.
 
-<!--
-TODO: fill in the contact below, then delete these comments.
-See project-structure.md § SECURITY.md in the packaging guide.
--->
-
 ## Reporting a vulnerability
 
 Email your report privately, never in a public issue, pull request or discussion:
 
-<!-- TODO: an address you read, and the fingerprint and location of an OpenPGP key if you have one. -->
-
-- Email:
+- Email: scott@birbs.biz
 
 Include:
 
