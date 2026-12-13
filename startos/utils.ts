@@ -29,6 +29,7 @@ export const DISK_CRITICAL_FREE_BYTES = 50 * GiB
 export const DISK_PRUNING_FREE_BYTES = 250 * GiB
 
 const MAX_PARTIAL_CHARS = 8192
+const MAX_LINE_CHARS = 2048
 const ANSI_RE = /\x1b\[[0-9;]*m/g
 
 export const adminRpcPort = (executionPort: number) =>
@@ -52,6 +53,11 @@ export function storageReady(
   return !!grant && !grant.readonly && grant.availability !== 'unavailable'
 }
 
+// StartOS mounts a network share `soft`: a few seconds without an answer from the file server
+// returns I/O errors to the database, and ownership cannot be set on it.
+export const supportsChainData = (volume: { kind: string }) =>
+  volume.kind !== 'network'
+
 export function asObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -62,12 +68,14 @@ export async function rpc(
   method: string,
   params: unknown[],
   port: number,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  const timeout = AbortSignal.timeout(8000)
   const response = await fetch(`http://127.0.0.1:${port}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    signal: AbortSignal.timeout(8000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!response.ok) throw new Error(`RPC HTTP ${response.status}`)
   const body = asObject(await response.json())
@@ -87,11 +95,30 @@ export function parseHexBigInt(value: unknown): bigint | null {
   return BigInt(value)
 }
 
-export function pad(text: string, width: number): string {
-  return text.length >= width
-    ? text.slice(0, width)
-    : text + ' '.repeat(width - text.length)
+// Both count and cut by code point, so a cut never leaves half of a surrogate pair.
+export function truncate(text: string, width: number, ellipsis = ''): string {
+  const chars = Array.from(text)
+  return chars.length > width
+    ? chars.slice(0, width - ellipsis.length).join('') + ellipsis
+    : text
 }
+
+export function pad(text: string, width: number): string {
+  const cut = truncate(text, width)
+  return cut + ' '.repeat(width - Array.from(cut).length)
+}
+
+export function codeFence(lines: readonly string[]): string {
+  let longest = 0
+  for (const line of lines)
+    for (const run of line.match(/`+/g) ?? [])
+      longest = Math.max(longest, run.length)
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+// Only a completed phase reads 100.0%; 99.96% must not round up to it.
+export const formatPercent = (percent: number) =>
+  (percent >= 100 ? 100 : Math.min(percent, 99.9)).toFixed(1)
 
 export class LineBuffer {
   private partial = ''
@@ -101,7 +128,10 @@ export class LineBuffer {
     const tail = lines.pop() ?? ''
     this.partial =
       tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
-    return lines.map((line) => line.replace(ANSI_RE, ''))
+    // No line the trackers read comes near this length; a longer one is not worth a regex pass.
+    return lines
+      .map((line) => line.replace(ANSI_RE, ''))
+      .filter((line) => line.length <= MAX_LINE_CHARS)
   }
 }
 
@@ -115,8 +145,13 @@ export function computeSyncThreads(cpuCount = availableParallelism()): number {
   return cores
 }
 
-export function computeMemoryBudget(profile: 'shared' | 'dedicated') {
+export function computeMemoryBudget(requested: 'shared' | 'dedicated') {
   const containerRamBytes = totalmem()
+  // Dedicated Node needs 24 GiB; a server with less gets the Shared Server limits.
+  const profile =
+    requested === 'dedicated' && containerRamBytes < HIGH_RAM_BYTES
+      ? 'shared'
+      : requested
   const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
   const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
@@ -136,12 +171,8 @@ export function computeMemoryBudget(profile: 'shared' | 'dedicated') {
       containerRamBytes,
       dbSharedBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
       dbStateRowCacheBytes: preferred ? 512 * MiB : 256 * MiB,
-      pruningCacheMb: preferred
-        ? 4000
-        : containerRamBytes >= HIGH_RAM_BYTES
-          ? 2048
-          : 1024,
-      pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 1536 : 768,
+      pruningCacheMb: preferred ? 4000 : 2048,
+      pruningDirtyCacheMb: 1536,
       flatBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
       flatCompressedNodeBufferBytes: preferred ? 1 * GiB : 512 * MiB,
       flatArenaPageCacheBytes: preferred ? 4 * GiB : 2 * GiB,
@@ -238,15 +269,27 @@ export function formatAgeShort(seconds: number): string {
   return formatDuration(s * 1000)
 }
 
-const SNAP_PROGRESS_RE = /\|\s*Snap\s+([^:]+?):\s*\(\s*([\d.]+)\s*%\s*\)/i
+// The label starts on a non-space: adjacent whitespace quantifiers backtrack polynomially.
+const SNAP_PROGRESS_RE =
+  /\|\s*Snap\s+(\S[^:]*):\s*(?:\d+\s*)?\(\s*([\d.]+)\s*%\s*\)/i
+const HEALING_PROGRESS_RE =
+  /\|\s*(State Sync\s*\(Phase \d+ of \d+, healing\))\s+[\d.,]+\s*MB\s+branch(?:es:)?\s+([\d.]+)\s*%/i
 const PHASE_PROGRESS_RE =
-  /\|\s*(Old Headers|Old Bodies|Old Receipts|Beacon Headers)\s+([\d,]+)\s*\/\s*([\d,]+)\s*\(\s*([\d.]+)\s*%\s*\)/i
+  /\|\s*(Old Headers|Old Bodies|Old Receipts|Old Block Access Lists)\s*([\d,]+)\s*\/\s*([\d,]+)\s*\(\s*([\d.]+)\s*%\s*\)/i
+// Matched only on a "Changing sync" line; every quantifier here is followed by a different character class.
 const CHANGING_SYNC_RE =
-  /Changing sync\s+.+?\s+to\s+.+?\s+at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)\s*\|\s*peer:\s*\d+\s*\|\s*state:\s*\d+/i
+  /at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)/i
 const CLEARING_DB_RE =
   /Clearing database|Flat snap sync cannot resume a previous run/i
+const CLEARED_DB_RE = /Cleared database in/i
 const PROCESSED_BLOCK_RE = /\|\s*Processed\s+(\d+)\s*\|\s*([\d.]+)\s*ms/i
-const PHASE_ORDER = ['snap', 'old bodies', 'old receipts', 'old headers']
+const PHASE_ORDER = [
+  'snap',
+  'old bodies',
+  'old receipts',
+  'old block access lists',
+  'old headers',
+]
 
 type PhaseSample = {
   label: string
@@ -256,6 +299,7 @@ type PhaseSample = {
   updatedAt: number
   firstPercent: number
   firstAt: number
+  noEta: boolean
 }
 
 export class SyncProgressTracker {
@@ -290,6 +334,11 @@ export class SyncProgressTracker {
       return
     }
 
+    if (CLEARED_DB_RE.test(line)) {
+      this.clearingDbSince = null
+      return
+    }
+
     const snap = SNAP_PROGRESS_RE.exec(line)
     if (snap) {
       const pct = Number(snap[2])
@@ -298,12 +347,34 @@ export class SyncProgressTracker {
         const detail = snap[1]
           .trim()
           .replace(/\s+/g, ' ')
+          .replace(/ left$/i, '')
           .replace(/\(Phase (\d+) of (\d+)\)/i, '($1/$2)')
         this.updatePhase(
           'snap',
           `Snap ${detail}`,
           Math.min(100, Math.max(0, pct)),
           now,
+        )
+      }
+      return
+    }
+
+    const healing = HEALING_PROGRESS_RE.exec(line)
+    if (healing) {
+      const pct = Number(healing[2])
+      if (Number.isFinite(pct)) {
+        this.clearingDbSince = null
+        this.updatePhase(
+          'snap',
+          healing[1]
+            .replace(/\s+/g, ' ')
+            .replace(/\(Phase (\d+) of (\d+), /i, '($1/$2, '),
+          Math.min(100, Math.max(0, pct)),
+          now,
+          undefined,
+          undefined,
+          // Upstream logs branch progress as "do not extrapolate".
+          true,
         )
       }
       return
@@ -329,7 +400,9 @@ export class SyncProgressTracker {
       return
     }
 
-    const changing = CHANGING_SYNC_RE.exec(line)
+    const changing = line.includes('Changing sync')
+      ? CHANGING_SYNC_RE.exec(line)
+      : null
     if (changing) {
       this.pivot = Number(changing[1])
       this.header = Number(changing[2])
@@ -344,6 +417,7 @@ export class SyncProgressTracker {
     now: number,
     currentItems?: string,
     totalItems?: string,
+    noEta = false,
   ): void {
     const prev = this.phases.get(key)
     const resetBaseline =
@@ -356,6 +430,7 @@ export class SyncProgressTracker {
       updatedAt: now,
       firstPercent: resetBaseline ? percent : prev.firstPercent,
       firstAt: resetBaseline ? now : prev.firstAt,
+      noEta,
     })
   }
 
@@ -382,7 +457,12 @@ export class SyncProgressTracker {
       const elapsedMs = now - entry.firstAt
       const deltaPct = entry.percent - entry.firstPercent
       let etaMs: number | null = null
-      if (elapsedMs >= 120_000 && deltaPct >= 0.3 && entry.percent < 99.9) {
+      if (
+        !entry.noEta &&
+        elapsedMs >= 120_000 &&
+        deltaPct >= 0.3 &&
+        entry.percent < 99.9
+      ) {
         const est = ((100 - entry.percent) / deltaPct) * elapsedMs
         if (Number.isFinite(est) && est > 0 && est < 14 * 86_400_000)
           etaMs = est

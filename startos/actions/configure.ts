@@ -16,6 +16,7 @@ import {
   isPreferredRam,
   localDiskUsage,
   storageReady,
+  supportsChainData,
 } from '../utils'
 
 const { InputSpec, Value } = sdk
@@ -41,24 +42,29 @@ const inputSpec = InputSpec.of({
       [unset]: i18n('Choose storage'),
       [LOCAL_STORAGE_ID]: localLabel,
     }
-    for (const grant of writableGrants) {
-      values[grant.id] =
-        grant.availability === 'unavailable'
-          ? i18n('${name} (unavailable)', { name: grant.name })
-          : grant.name
-    }
     const selected = await storeJson.read((s) => s.storage).once()
+    // Labels are the volumes' own unique names: StartOS maps a label back to its id.
+    // The volume already in use stays selectable; a save still needs it to be available.
+    const unusable: string[] = []
+    for (const grant of writableGrants) {
+      values[grant.id] = grant.name
+      if (
+        grant.id !== selected &&
+        (!supportsChainData(grant) || grant.availability === 'unavailable')
+      )
+        unusable.push(grant.id)
+    }
     if (selected && selected !== LOCAL_STORAGE_ID && !values[selected])
       values[selected] = i18n('Previously selected volume is unavailable')
     return {
       name: i18n('Blockchain storage'),
       description: i18n(
-        'Grant read/write access to a shared volume in System Shared Volumes before selecting it. Mainnet rolling expiry needs at least 750 GiB free (2 TB+ SSD recommended for chain growth and consensus). Changing storage does not move existing data.',
+        'Grant read/write access to a shared volume in System Shared Volumes before selecting it. Network volumes and volumes that are currently unavailable are greyed out: blockchain data needs a local disk. Mainnet rolling expiry needs at least 750 GiB free (2 TB+ SSD recommended for chain growth and consensus). Changing storage does not move existing data.',
       ),
       warning: null,
       default: unset,
       values,
-      disabled: false,
+      disabled: unusable.length ? unusable : false,
     }
   }),
 
@@ -214,12 +220,23 @@ export const configure = sdk.Action.withInput(
           ),
         )
       }
-    } else if (
-      !storageReady(input.storage, await sdk.getSharedVolumes(effects).once())
-    ) {
-      throw new Error(
-        i18n('Grant read/write access to an available volume and try again.'),
+    } else {
+      const grants = await sdk.getSharedVolumes(effects).once()
+      if (!storageReady(input.storage, grants))
+        throw new Error(
+          i18n('Grant read/write access to an available volume and try again.'),
+        )
+      const grant = grants.find((volume) => volume.id === input.storage)
+      if (
+        grant &&
+        !supportsChainData(grant) &&
+        previous?.storage !== input.storage
       )
+        throw new Error(
+          i18n(
+            'Network volumes cannot hold blockchain data. Choose the StartOS data drive or a volume on a local disk.',
+          ),
+        )
     }
 
     if ([WALLET_RPC_PORT, ENGINE_API_PORT].includes(input.executionPort))
@@ -235,6 +252,7 @@ export const configure = sdk.Action.withInput(
       history: input.history,
       executionPort: input.executionPort,
       executionPeers: input.executionPeers,
+      ...(previous?.storage !== input.storage ? { fullySynced: false } : {}),
     })
 
     const previousPort = previous?.executionPort ?? DEFAULT_P2P_PORT

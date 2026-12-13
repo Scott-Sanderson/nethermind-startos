@@ -18,6 +18,7 @@ import {
   formatDuration,
   formatHostPort,
   formatStorageSize,
+  formatPercent,
   localDiskUsage,
   parseDfBytes,
   parseHexNumber,
@@ -259,6 +260,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             sdk.healthCheck.checkPortListening(effects, ENGINE_API_PORT, {
               successMessage: i18n('Engine API is ready'),
               errorMessage: i18n('Waiting for the execution engine'),
+              timeoutMessage: i18n('Waiting for the execution engine'),
+              timeout: 5_000,
             }),
         },
         requires: ['prepare-execution'],
@@ -284,6 +287,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             sdk.healthCheck.checkPortListening(effects, WALLET_RPC_PORT, {
               successMessage: i18n('Wallet RPC is ready'),
               errorMessage: i18n('Waiting for Wallet RPC'),
+              timeoutMessage: i18n('Waiting for Wallet RPC'),
+              timeout: 5_000,
             }),
         },
         requires: ['nethermind'],
@@ -296,9 +301,14 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             loading: 10_000,
             failure: 10_000,
           }),
-          fn: async () => {
+          fn: async (signal) => {
             try {
-              const syncing = await rpc('eth_syncing', [], rpcUpstreamPort)
+              const syncing = await rpc(
+                'eth_syncing',
+                [],
+                rpcUpstreamPort,
+                signal,
+              )
               syncConsecutiveErrors = 0
               const snap = syncProgress.snapshot()
 
@@ -317,7 +327,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   const parts = snap.phases.map((p) => {
                     const vars = {
                       phase: p.label,
-                      percent: p.percent.toFixed(1),
+                      percent: formatPercent(p.percent),
                     }
                     if (p.etaMs)
                       return i18n('${phase}: ${percent}% (~${eta} left)', {
@@ -379,7 +389,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                         current: num(current),
                         highest: num(highest),
                         percentage: Math.min(
-                          100,
+                          99.9,
                           (current / highest) * 100,
                         ).toFixed(1),
                       },
@@ -425,6 +435,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   'eth_getBlockByNumber',
                   ['latest', false],
                   rpcUpstreamPort,
+                  signal,
                 ),
               )
               const timestamp = parseHexNumber(latest?.timestamp)
@@ -450,7 +461,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               }
 
               syncProgress.clear()
-              if (!fullySynced) {
+              if (!fullySynced && !signal.aborted) {
                 fullySynced = true
                 if (sawSyncing) {
                   void sdk.notification
@@ -501,16 +512,18 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 message: i18n('Execution is synced'),
               }
             } catch {
+              // A stopped check's result is discarded; it must not count as a failure.
+              if (signal.aborted) return { result: 'starting', message: null }
               syncConsecutiveErrors++
               if (syncConsecutiveErrors < 2) {
                 return {
                   result: 'loading',
-                  message: i18n('Wallet RPC is busy; retrying…'),
+                  message: i18n('Nethermind RPC is busy; retrying…'),
                 }
               }
               return {
                 result: 'failure',
-                message: i18n('Wallet RPC is unavailable'),
+                message: i18n('Nethermind RPC is not responding'),
               }
             }
           },
@@ -521,7 +534,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
         ready: {
           display: i18n('Peer Network'),
           trigger: peerNetworkTrigger(effects),
-          fn: async () => {
+          fn: async (signal) => {
             const peerInfo = await sdk.host
               .getOwn(effects, PEER_HOST_ID, (host) => {
                 const binding = host?.bindings[config.executionPort]
@@ -571,7 +584,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 ),
               }
 
-            const nodeInfo = await rpc('admin_nodeInfo', [], adminPort)
+            const nodeInfo = await rpc('admin_nodeInfo', [], adminPort, signal)
               .then(asObject)
               .catch(() => null)
             const advertisedIp =
@@ -642,9 +655,9 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             loading: 10_000,
             failure: 10_000,
           }),
-          fn: async () => {
+          fn: async (signal) => {
             try {
-              const peers = await rpc('admin_peers', [true], adminPort)
+              const peers = await rpc('admin_peers', [true], adminPort, signal)
               if (!Array.isArray(peers)) throw new Error('Invalid peer list')
               peersConsecutiveErrors = 0
               let inbound = 0
@@ -692,6 +705,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 ),
               }
             } catch {
+              // A stopped check's result is discarded; it must not count as a failure.
+              if (signal.aborted) return { result: 'starting', message: null }
               peersConsecutiveErrors++
               if (peersConsecutiveErrors < 2) {
                 return {
@@ -718,7 +733,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             loading: 15_000,
             failure: 60_000,
           }),
-          fn: async () => {
+          fn: async (signal) => {
             try {
               let usage
               if (config.storage === LOCAL_STORAGE_ID) {
@@ -726,6 +741,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               } else {
                 const res = await execution.exec(['df', '-PB1', '/chain'], {
                   timeout: 15_000,
+                  abort: signal,
                 })
                 if (res.exitCode !== 0 || typeof res.stdout !== 'string')
                   throw new Error('df failed')
@@ -774,6 +790,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               lastDisk = { result, at: Date.now() }
               return result
             } catch {
+              // A stopped check's result is discarded; it must not count as a failure.
+              if (signal.aborted) return { result: 'starting', message: null }
               const now = Date.now()
               const staleSince = lastDisk?.at ?? (firstDiskFailureAt ??= now)
               const staleMs = now - staleSince

@@ -1,7 +1,14 @@
 import { sdk } from '../sdk'
 import { i18n } from '../i18n'
 import { storeJson } from '../fileModels/store.json'
-import { DEFAULT_P2P_PORT, adminRpcPort, asObject, pad, rpc } from '../utils'
+import {
+  DEFAULT_P2P_PORT,
+  adminRpcPort,
+  asObject,
+  codeFence,
+  pad,
+  rpc,
+} from '../utils'
 import {
   formatPeerProtocol,
   parseClientInfo,
@@ -143,15 +150,17 @@ export const connectedPeers = sdk.Action.withoutInput(
         }),
       )
 
+    const clientLines = sortedClients.map(
+      ([family, count]) =>
+        `${pad(family, 12)} ${renderBar(count / total, 16)} ${String(Math.round((count / total) * 100)).padStart(3)}% (${count})`,
+    )
+    const fence = codeFence(clientLines)
     md.push(
       '',
       `**${i18n('Client Diversity (${count} distinct clients)', { count: String(distinctKnownClients) })}**`,
-      '```',
-      ...sortedClients.map(
-        ([family, count]) =>
-          `${pad(family, 12)} ${renderBar(count / total, 16)} ${String(Math.round((count / total) * 100)).padStart(3)}% (${count})`,
-      ),
-      '```',
+      fence,
+      ...clientLines,
+      fence,
       `_${i18n('Running Nethermind strengthens Ethereum’s execution client diversity.')}_`,
     )
 
