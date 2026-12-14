@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { z } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
-import { LineBuffer, asObject, formatHostPort, truncate } from './utils'
+import { asObject, formatHostPort, truncate } from './utils'
 
 const SESSION_STATS_PATH = '/tmp/nethermind-session-stats.json'
 
@@ -28,7 +28,6 @@ const sessionStatsShape = z.object({
 })
 
 export class SessionStatsTracker {
-  private readonly lines = new LineBuffer()
   private readonly startedAt = new Date().toISOString()
   private blocksValidated = 0
   private singleBlocksTimed = 0
@@ -41,8 +40,8 @@ export class SessionStatsTracker {
   private peakMGasPerSec: number | null = null
   private lastPersistedAt = 0
 
-  feed(chunk: Buffer | string): void {
-    for (const line of this.lines.push(chunk)) this.parseLine(line)
+  feed(lines: readonly string[]): void {
+    for (const line of lines) this.parseLine(line)
   }
 
   private parseLine(line: string): void {

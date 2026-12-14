@@ -28,9 +28,10 @@ export const FULL_HISTORY_MIN_BYTES = 1800 * GiB
 export const DISK_CRITICAL_FREE_BYTES = 50 * GiB
 export const DISK_PRUNING_FREE_BYTES = 250 * GiB
 
-const MAX_PARTIAL_CHARS = 8192
-const MAX_LINE_CHARS = 2048
+const MAX_LINE_BYTES = 2048
+const EMPTY_LINE = Buffer.alloc(0)
 const ANSI_RE = /\x1b\[[0-9;]*m/g
+const MAX_INCOMPLETE_PERCENT = 99.9
 
 export const adminRpcPort = (executionPort: number) =>
   executionPort === 8546 ? 8547 : 8546
@@ -43,6 +44,9 @@ export const generateWalletRpcToken = () => randomBytes(32).toString('hex')
 export const formatHostPort = (host: string, port: number | string) =>
   `${isIPv6(host) ? `[${host}]` : host}:${port}`
 
+const usableSharedGrant = (grant: T.GrantedSharedVolume) =>
+  !grant.readonly && grant.availability !== 'unavailable'
+
 export function storageReady(
   selected: string | null | undefined,
   grants: readonly T.GrantedSharedVolume[],
@@ -50,13 +54,19 @@ export function storageReady(
   if (!selected) return false
   if (selected === LOCAL_STORAGE_ID) return true
   const grant = grants.find((volume) => volume.id === selected)
-  return !!grant && !grant.readonly && grant.availability !== 'unavailable'
+  return !!grant && usableSharedGrant(grant)
 }
 
-// StartOS mounts a network share `soft`: a few seconds without an answer from the file server
-// returns I/O errors to the database, and ownership cannot be set on it.
-export const supportsChainData = (volume: { kind: string }) =>
-  volume.kind !== 'network'
+/** A network share is eligible only as the current selection. */
+export function sharedStorageSelectionIssue(
+  grant: T.GrantedSharedVolume | undefined,
+  selected: string | null | undefined,
+) {
+  if (!grant || !usableSharedGrant(grant)) return 'unavailable'
+  // StartOS mounts network shares with soft I/O timeouts.
+  if (grant.kind === 'network' && grant.id !== selected) return 'network'
+  return null
+}
 
 export function asObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -116,27 +126,49 @@ export function codeFence(lines: readonly string[]): string {
   return '`'.repeat(Math.max(3, longest + 1))
 }
 
-// Only a completed phase reads 100.0%; 99.96% must not round up to it.
-export const formatPercent = (percent: number) =>
-  (percent >= 100 ? 100 : Math.min(percent, 99.9)).toFixed(1)
+/** Rounded log percentages do not establish phase completion. */
+export const formatSyncPercent = (percent: number, completed = false) =>
+  (completed ? 100 : Math.min(percent, MAX_INCOMPLETE_PERCENT)).toFixed(1)
 
+/** A framer belongs to one output stream. */
 export class LineBuffer {
-  private partial = ''
+  private partial: Buffer | null = EMPTY_LINE
 
   push(chunk: Buffer | string): string[] {
-    const lines = (this.partial + chunk.toString()).split(/\r?\n/)
-    const tail = lines.pop() ?? ''
-    this.partial =
-      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
-    // No line the trackers read comes near this length; a longer one is not worth a regex pass.
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    const lines: string[] = []
+    let start = 0
+    while (start < data.length) {
+      const newline = data.indexOf(0x0a, start)
+      const part = data.subarray(start, newline < 0 ? data.length : newline)
+      const prefix = this.partial
+      let line: Buffer | null = null
+      if (prefix && prefix.length + part.length <= MAX_LINE_BYTES)
+        line = prefix.length ? Buffer.concat([prefix, part]) : part
+
+      if (newline < 0) {
+        this.partial = line ? Buffer.from(line) : null
+        break
+      }
+      this.partial = EMPTY_LINE
+      if (line)
+        lines.push(line.toString().replace(ANSI_RE, '').replace(/\r$/, ''))
+      start = newline + 1
+    }
     return lines
-      .map((line) => line.replace(ANSI_RE, ''))
-      .filter((line) => line.length <= MAX_LINE_CHARS)
   }
 }
 
-export const isHighRam = () => totalmem() >= HIGH_RAM_BYTES
+export const isHighRam = (ramBytes = totalmem()) => ramBytes >= HIGH_RAM_BYTES
 export const isPreferredRam = () => totalmem() >= PREFERRED_RAM_BYTES
+
+type MemoryProfile = 'shared' | 'dedicated'
+
+/** A saved Dedicated Node falls back to Shared Server below 24 GiB. */
+export const effectiveMemoryProfile = (
+  requested: MemoryProfile,
+  ramBytes = totalmem(),
+): MemoryProfile => (isHighRam(ramBytes) ? requested : 'shared')
 
 export function computeSyncThreads(cpuCount = availableParallelism()): number {
   const cores = Math.max(1, cpuCount)
@@ -145,13 +177,9 @@ export function computeSyncThreads(cpuCount = availableParallelism()): number {
   return cores
 }
 
-export function computeMemoryBudget(requested: 'shared' | 'dedicated') {
+export function computeMemoryBudget(requested: MemoryProfile) {
   const containerRamBytes = totalmem()
-  // Dedicated Node needs 24 GiB; a server with less gets the Shared Server limits.
-  const profile =
-    requested === 'dedicated' && containerRamBytes < HIGH_RAM_BYTES
-      ? 'shared'
-      : requested
+  const profile = effectiveMemoryProfile(requested, containerRamBytes)
   const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
   const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
@@ -291,19 +319,22 @@ const PHASE_ORDER = [
   'old headers',
 ]
 
-type PhaseSample = {
+type PhaseProgress = {
   label: string
   percent: number
   currentItems?: string
   totalItems?: string
+  completed?: boolean
+  noEta?: true
+}
+
+type PhaseSample = PhaseProgress & {
   updatedAt: number
   firstPercent: number
   firstAt: number
-  noEta: boolean
 }
 
 export class SyncProgressTracker {
-  private readonly lines = new LineBuffer()
   private readonly phases = new Map<string, PhaseSample>()
   private clearingDbSince: number | null = null
   private pivot: number | null = null
@@ -312,9 +343,9 @@ export class SyncProgressTracker {
   private lastBlockMs: number | null = null
   private lastBlockAt: number | null = null
 
-  feed(chunk: Buffer | string): void {
+  feed(lines: readonly string[]): void {
     const now = Date.now()
-    for (const line of this.lines.push(chunk)) this.parseLine(line, now)
+    for (const line of lines) this.parseLine(line, now)
   }
 
   private parseLine(line: string, now: number): void {
@@ -341,62 +372,52 @@ export class SyncProgressTracker {
 
     const snap = SNAP_PROGRESS_RE.exec(line)
     if (snap) {
-      const pct = Number(snap[2])
-      if (Number.isFinite(pct)) {
-        this.clearingDbSince = null
-        const detail = snap[1]
-          .trim()
-          .replace(/\s+/g, ' ')
-          .replace(/ left$/i, '')
-          .replace(/\(Phase (\d+) of (\d+)\)/i, '($1/$2)')
-        this.updatePhase(
-          'snap',
-          `Snap ${detail}`,
-          Math.min(100, Math.max(0, pct)),
-          now,
-        )
-      }
+      const detail = snap[1]
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/ left$/i, '')
+        .replace(/\(Phase (\d+) of (\d+)\)/i, '($1/$2)')
+      this.updatePhase(
+        'snap',
+        { label: `Snap ${detail}`, percent: Number(snap[2]) },
+        now,
+      )
       return
     }
 
     const healing = HEALING_PROGRESS_RE.exec(line)
     if (healing) {
-      const pct = Number(healing[2])
-      if (Number.isFinite(pct)) {
-        this.clearingDbSince = null
-        this.updatePhase(
-          'snap',
-          healing[1]
+      this.updatePhase(
+        'snap',
+        {
+          label: healing[1]
             .replace(/\s+/g, ' ')
             .replace(/\(Phase (\d+) of (\d+), /i, '($1/$2, '),
-          Math.min(100, Math.max(0, pct)),
-          now,
-          undefined,
-          undefined,
-          // Upstream logs branch progress as "do not extrapolate".
-          true,
-        )
-      }
+          percent: Number(healing[2]),
+          // Nethermind's branch progress cannot be extrapolated.
+          noEta: true,
+        },
+        now,
+      )
       return
     }
 
     const phase = PHASE_PROGRESS_RE.exec(line)
     if (phase) {
-      const pct = Number(phase[4])
-      if (Number.isFinite(pct)) {
-        const name = phase[1].trim()
-        const key = name.toLowerCase()
-        if (key === 'old bodies' || key === 'old receipts')
-          this.clearingDbSince = null
-        this.updatePhase(
-          key,
-          name,
-          Math.min(100, Math.max(0, pct)),
-          now,
-          phase[2],
-          phase[3],
-        )
-      }
+      const [, label, currentItems, totalItems, percent] = phase
+      const current = Number(currentItems.replaceAll(',', ''))
+      const total = Number(totalItems.replaceAll(',', ''))
+      this.updatePhase(
+        label.toLowerCase(),
+        {
+          label,
+          percent: Number(percent),
+          currentItems,
+          totalItems,
+          completed: total > 0 && current >= total,
+        },
+        now,
+      )
       return
     }
 
@@ -410,27 +431,20 @@ export class SyncProgressTracker {
     }
   }
 
-  private updatePhase(
-    key: string,
-    label: string,
-    percent: number,
-    now: number,
-    currentItems?: string,
-    totalItems?: string,
-    noEta = false,
-  ): void {
+  private updatePhase(key: string, progress: PhaseProgress, now: number): void {
+    if (!Number.isFinite(progress.percent)) return
+    if (key === 'snap' || key === 'old bodies' || key === 'old receipts')
+      this.clearingDbSince = null
+    const percent = Math.min(100, Math.max(0, progress.percent))
     const prev = this.phases.get(key)
     const resetBaseline =
-      !prev || prev.label !== label || percent < prev.percent
+      !prev || prev.label !== progress.label || percent < prev.percent
     this.phases.set(key, {
-      label,
+      ...progress,
       percent,
-      currentItems,
-      totalItems,
       updatedAt: now,
       firstPercent: resetBaseline ? percent : prev.firstPercent,
       firstAt: resetBaseline ? now : prev.firstAt,
-      noEta,
     })
   }
 
@@ -447,6 +461,7 @@ export class SyncProgressTracker {
       percent: number
       currentItems?: string
       totalItems?: string
+      completed?: boolean
       etaMs: number | null
     }> = []
     for (const [key, entry] of this.phases) {
@@ -461,7 +476,7 @@ export class SyncProgressTracker {
         !entry.noEta &&
         elapsedMs >= 120_000 &&
         deltaPct >= 0.3 &&
-        entry.percent < 99.9
+        entry.percent < MAX_INCOMPLETE_PERCENT
       ) {
         const est = ((100 - entry.percent) / deltaPct) * elapsedMs
         if (Number.isFinite(est) && est > 0 && est < 14 * 86_400_000)
@@ -473,6 +488,7 @@ export class SyncProgressTracker {
         percent: entry.percent,
         currentItems: entry.currentItems,
         totalItems: entry.totalItems,
+        completed: entry.completed,
         etaMs,
       })
     }

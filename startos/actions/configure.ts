@@ -11,16 +11,21 @@ import {
   POST_MERGE_MIN_BYTES,
   ROLLING_MIN_BYTES,
   WALLET_RPC_PORT,
+  effectiveMemoryProfile,
   formatStorageSize,
   isHighRam,
   isPreferredRam,
   localDiskUsage,
-  storageReady,
-  supportsChainData,
+  sharedStorageSelectionIssue,
 } from '../utils'
 
 const { InputSpec, Value } = sdk
 const unset = '__choose__'
+const minimumHistoryBytes = {
+  full: FULL_HISTORY_MIN_BYTES,
+  'post-merge': POST_MERGE_MIN_BYTES,
+  rolling: ROLLING_MIN_BYTES,
+}
 
 const recommendedProfile = () =>
   isHighRam() && isPreferredRam() ? 'dedicated' : 'shared'
@@ -43,14 +48,13 @@ const inputSpec = InputSpec.of({
       [LOCAL_STORAGE_ID]: localLabel,
     }
     const selected = await storeJson.read((s) => s.storage).once()
-    // Labels are the volumes' own unique names: StartOS maps a label back to its id.
-    // The volume already in use stays selectable; a save still needs it to be available.
+    // StartOS maps labels back to volume IDs.
     const unusable: string[] = []
     for (const grant of writableGrants) {
       values[grant.id] = grant.name
       if (
         grant.id !== selected &&
-        (!supportsChainData(grant) || grant.availability === 'unavailable')
+        sharedStorageSelectionIssue(grant, selected)
       )
         unusable.push(grant.id)
     }
@@ -160,10 +164,9 @@ export const configure = sdk.Action.withInput(
     if (!store) return undefined
     return {
       storage: store.storage ?? unset,
-      memoryProfile:
-        store.memoryProfile === 'dedicated' && !isHighRam()
-          ? 'shared'
-          : (store.memoryProfile ?? recommendedProfile()),
+      memoryProfile: effectiveMemoryProfile(
+        store.memoryProfile ?? recommendedProfile(),
+      ),
       history: store.history,
       executionPort: store.executionPort,
       executionPeers: store.executionPeers,
@@ -184,61 +187,6 @@ export const configure = sdk.Action.withInput(
         ),
       )
 
-    const previous = await storeJson.read().once()
-    if (input.storage === LOCAL_STORAGE_ID) {
-      const disk = await localDiskUsage()
-      const need =
-        input.history === 'full'
-          ? FULL_HISTORY_MIN_BYTES
-          : input.history === 'post-merge'
-            ? POST_MERGE_MIN_BYTES
-            : ROLLING_MIN_BYTES
-      if (disk && disk.total < need) {
-        throw new Error(
-          i18n(
-            'The StartOS data drive has only ${total} of total capacity; the chosen history needs at least ${need}. Choose less history or select a larger shared volume.',
-            {
-              total: formatStorageSize(disk.total),
-              need: formatStorageSize(need),
-            },
-          ),
-        )
-      }
-      // Existing chain data counts toward the history’s capacity requirement.
-      if (
-        previous?.storage !== LOCAL_STORAGE_ID &&
-        disk &&
-        disk.available < need
-      ) {
-        throw new Error(
-          i18n(
-            'The StartOS data drive has only ${free} free; the chosen history needs at least ${need}. Free up space, or grant and select a larger shared volume.',
-            {
-              free: formatStorageSize(disk.available),
-              need: formatStorageSize(need),
-            },
-          ),
-        )
-      }
-    } else {
-      const grants = await sdk.getSharedVolumes(effects).once()
-      if (!storageReady(input.storage, grants))
-        throw new Error(
-          i18n('Grant read/write access to an available volume and try again.'),
-        )
-      const grant = grants.find((volume) => volume.id === input.storage)
-      if (
-        grant &&
-        !supportsChainData(grant) &&
-        previous?.storage !== input.storage
-      )
-        throw new Error(
-          i18n(
-            'Network volumes cannot hold blockchain data. Choose the StartOS data drive or a volume on a local disk.',
-          ),
-        )
-    }
-
     if ([WALLET_RPC_PORT, ENGINE_API_PORT].includes(input.executionPort))
       throw new Error(
         i18n(
@@ -246,16 +194,73 @@ export const configure = sdk.Action.withInput(
         ),
       )
 
-    await storeJson.merge(effects, {
-      storage: input.storage,
-      memoryProfile,
-      history: input.history,
-      executionPort: input.executionPort,
-      executionPeers: input.executionPeers,
-      ...(previous?.storage !== input.storage ? { fullySynced: false } : {}),
+    const target =
+      input.storage === LOCAL_STORAGE_ID
+        ? { kind: 'local' as const, disk: await localDiskUsage() }
+        : {
+            kind: 'shared' as const,
+            grant: (await sdk.getSharedVolumes(effects).once()).find(
+              (volume) => volume.id === input.storage,
+            ),
+          }
+    let previousPort = DEFAULT_P2P_PORT
+    await storeJson.update(effects, (current) => {
+      const previous = current ?? storeJson.validate({})
+      const storageChanged = previous.storage !== input.storage
+      if (target.kind === 'local') {
+        const { disk } = target
+        const need = minimumHistoryBytes[input.history]
+        if (disk && disk.total < need)
+          throw new Error(
+            i18n(
+              'The StartOS data drive has only ${total} of total capacity; the chosen history needs at least ${need}. Choose less history or select a larger shared volume.',
+              {
+                total: formatStorageSize(disk.total),
+                need: formatStorageSize(need),
+              },
+            ),
+          )
+        // Existing chain data counts toward the history’s capacity requirement.
+        if (storageChanged && disk && disk.available < need)
+          throw new Error(
+            i18n(
+              'The StartOS data drive has only ${free} free; the chosen history needs at least ${need}. Free up space, or grant and select a larger shared volume.',
+              {
+                free: formatStorageSize(disk.available),
+                need: formatStorageSize(need),
+              },
+            ),
+          )
+      } else {
+        const issue = sharedStorageSelectionIssue(
+          target.grant,
+          previous.storage,
+        )
+        if (issue === 'unavailable')
+          throw new Error(
+            i18n(
+              'Grant read/write access to an available volume and try again.',
+            ),
+          )
+        if (issue === 'network')
+          throw new Error(
+            i18n(
+              'Network volumes cannot hold blockchain data. Choose the StartOS data drive or a volume on a local disk.',
+            ),
+          )
+      }
+      previousPort = previous.executionPort
+      return {
+        ...previous,
+        storage: input.storage,
+        memoryProfile,
+        history: input.history,
+        executionPort: input.executionPort,
+        executionPeers: input.executionPeers,
+        fullySynced: !storageChanged && previous.fullySynced,
+      }
     })
 
-    const previousPort = previous?.executionPort ?? DEFAULT_P2P_PORT
     if (previousPort !== input.executionPort) {
       await sdk.MultiHost.of(effects, PEER_HOST_ID).retirePort(previousPort)
     }

@@ -1,7 +1,8 @@
 import { isIP } from 'node:net'
+import type { healthFns } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
 import { i18n } from './i18n'
-import { storeJson } from './fileModels/store.json'
+import { recordStorageSynced, storeJson } from './fileModels/store.json'
 import {
   DISK_CRITICAL_FREE_BYTES,
   DISK_PRUNING_FREE_BYTES,
@@ -9,6 +10,7 @@ import {
   LOCAL_STORAGE_ID,
   PEER_HOST_ID,
   WALLET_RPC_PORT,
+  LineBuffer,
   SyncProgressTracker,
   adminRpcPort,
   asObject,
@@ -18,7 +20,7 @@ import {
   formatDuration,
   formatHostPort,
   formatStorageSize,
-  formatPercent,
+  formatSyncPercent,
   localDiskUsage,
   parseDfBytes,
   parseHexNumber,
@@ -33,6 +35,26 @@ import { runWalletRpcProxy } from './walletRpcProxy'
 const DISK_STALE_MS = 15 * 60_000
 
 const num = (n: number) => n.toLocaleString('en-US')
+
+function retryRpcCheck(
+  messages: { retry: string; failure: string },
+  check: (signal: AbortSignal) => Promise<healthFns.HealthCheckResult>,
+) {
+  let consecutiveErrors = 0
+  return async (signal: AbortSignal): Promise<healthFns.HealthCheckResult> => {
+    try {
+      const result = await check(signal)
+      signal.throwIfAborted()
+      consecutiveErrors = 0
+      return result
+    } catch {
+      signal.throwIfAborted()
+      return ++consecutiveErrors < 2
+        ? { result: 'loading', message: messages.retry }
+        : { result: 'failure', message: messages.failure }
+    }
+  }
+}
 
 function peerNetworkTrigger(
   effects: Parameters<typeof sdk.getOutboundGateway>[0],
@@ -109,11 +131,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
       }))
       .const(effects)
     const grants = await sdk.getSharedVolumes(effects).const()
-    if (
-      !config?.storage ||
-      !config.memoryProfile ||
-      !storageReady(config.storage, grants)
-    )
+    const storage = config?.storage
+    if (!storage || !config?.memoryProfile || !storageReady(storage, grants))
       return sdk.Daemons.of(effects)
 
     const budget = computeMemoryBudget(config.memoryProfile)
@@ -131,7 +150,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
       readonly: true,
     })
     const mounts =
-      config.storage === LOCAL_STORAGE_ID
+      storage === LOCAL_STORAGE_ID
         ? base.mountVolume({
             volume: sdk.volumes.chain,
             subpath: null,
@@ -139,7 +158,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             readonly: false,
           })
         : base.mountSharedVolume({
-            id: config.storage,
+            id: storage,
             subpath: null,
             mountpoint: '/chain',
             readonly: false,
@@ -150,13 +169,19 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
       mounts,
       'nethermind',
     )
+    const stdout = new LineBuffer()
+    const stderr = new LineBuffer()
     const syncProgress = new SyncProgressTracker()
     const sessionStats = new SessionStatsTracker()
+    const trackLines = (lines: readonly string[]) => {
+      syncProgress.feed(lines)
+      sessionStats.feed(lines)
+    }
     let fullySynced =
-      (await storeJson.read((s) => s.fullySynced).once()) ?? false
+      (await storeJson
+        .read((s) => s.storage === storage && s.fullySynced)
+        .once()) ?? false
     let sawSyncing = false
-    let syncConsecutiveErrors = 0
-    let peersConsecutiveErrors = 0
     let diskCritical = false
     let firstDiskFailureAt: number | undefined
     let lastDisk: {
@@ -241,14 +266,12 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
           },
           onStdout: (chunk) => {
             process.stdout.write(chunk)
-            syncProgress.feed(chunk)
-            sessionStats.feed(chunk)
+            trackLines(stdout.push(chunk))
             void sessionStats.persist()
           },
           onStderr: (chunk) => {
             process.stderr.write(chunk)
-            syncProgress.feed(chunk)
-            sessionStats.feed(chunk)
+            trackLines(stderr.push(chunk))
           },
           // RocksDB needs time to flush memtables on stop.
           sigtermTimeout: 120_000,
@@ -301,21 +324,25 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             loading: 10_000,
             failure: 10_000,
           }),
-          fn: async (signal) => {
-            try {
+          fn: retryRpcCheck(
+            {
+              retry: i18n('Nethermind RPC is busy; retrying…'),
+              failure: i18n('Nethermind RPC is not responding'),
+            },
+            async (signal) => {
               const syncing = await rpc(
                 'eth_syncing',
                 [],
                 rpcUpstreamPort,
                 signal,
               )
-              syncConsecutiveErrors = 0
+              signal.throwIfAborted()
               const snap = syncProgress.snapshot()
 
               if (syncing !== false) {
-                sawSyncing = true
                 const details = asObject(syncing)
                 if (!details) throw new Error('Invalid sync status')
+                sawSyncing = true
                 const current = parseHexNumber(details.currentBlock)
                 const highest = parseHexNumber(details.highestBlock)
                 const target = highest && highest > 0 ? highest : snap.target
@@ -327,7 +354,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   const parts = snap.phases.map((p) => {
                     const vars = {
                       phase: p.label,
-                      percent: formatPercent(p.percent),
+                      percent: formatSyncPercent(p.percent, p.completed),
                     }
                     if (p.etaMs)
                       return i18n('${phase}: ${percent}% (~${eta} left)', {
@@ -388,10 +415,9 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                       {
                         current: num(current),
                         highest: num(highest),
-                        percentage: Math.min(
-                          99.9,
+                        percentage: formatSyncPercent(
                           (current / highest) * 100,
-                        ).toFixed(1),
+                        ),
                       },
                     ),
                   }
@@ -438,6 +464,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   signal,
                 ),
               )
+              signal.throwIfAborted()
               const timestamp = parseHexNumber(latest?.timestamp)
               const blockNumber = parseHexNumber(latest?.number)
               if (timestamp === null) throw new Error('Invalid block')
@@ -461,9 +488,15 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               }
 
               syncProgress.clear()
-              if (!fullySynced && !signal.aborted) {
-                fullySynced = true
-                if (sawSyncing) {
+              if (!fullySynced) {
+                const completion = await recordStorageSynced(
+                  effects,
+                  storage,
+                  signal,
+                ).catch(() => null)
+                signal.throwIfAborted()
+                if (completion) fullySynced = true
+                if (completion === 'completed' && sawSyncing) {
                   void sdk.notification
                     .create(effects, {
                       level: 'success',
@@ -479,13 +512,6 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                     })
                     .catch(() => {})
                 }
-                await storeJson
-                  .merge(
-                    effects,
-                    { fullySynced: true },
-                    { allowWriteAfterConst: true },
-                  )
-                  .catch(() => {})
               }
 
               if (blockNumber) {
@@ -511,22 +537,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 result: 'success',
                 message: i18n('Execution is synced'),
               }
-            } catch {
-              // A stopped check's result is discarded; it must not count as a failure.
-              if (signal.aborted) return { result: 'starting', message: null }
-              syncConsecutiveErrors++
-              if (syncConsecutiveErrors < 2) {
-                return {
-                  result: 'loading',
-                  message: i18n('Nethermind RPC is busy; retrying…'),
-                }
-              }
-              return {
-                result: 'failure',
-                message: i18n('Nethermind RPC is not responding'),
-              }
-            }
-          },
+            },
+          ),
         },
         requires: ['nethermind'],
       })
@@ -587,6 +599,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             const nodeInfo = await rpc('admin_nodeInfo', [], adminPort, signal)
               .then(asObject)
               .catch(() => null)
+            signal.throwIfAborted()
             const advertisedIp =
               typeof nodeInfo?.ip === 'string' ? nodeInfo.ip : ''
             const advertisedFamily = isIP(advertisedIp)
@@ -655,11 +668,14 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             loading: 10_000,
             failure: 10_000,
           }),
-          fn: async (signal) => {
-            try {
+          fn: retryRpcCheck(
+            {
+              retry: i18n('Peer counts temporarily unavailable; retrying…'),
+              failure: i18n('Peer counts are unavailable'),
+            },
+            async (signal) => {
               const peers = await rpc('admin_peers', [true], adminPort, signal)
               if (!Array.isArray(peers)) throw new Error('Invalid peer list')
-              peersConsecutiveErrors = 0
               let inbound = 0
               let outbound = 0
               for (const peer of peers) {
@@ -704,24 +720,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   },
                 ),
               }
-            } catch {
-              // A stopped check's result is discarded; it must not count as a failure.
-              if (signal.aborted) return { result: 'starting', message: null }
-              peersConsecutiveErrors++
-              if (peersConsecutiveErrors < 2) {
-                return {
-                  result: 'loading',
-                  message: i18n(
-                    'Peer counts temporarily unavailable; retrying…',
-                  ),
-                }
-              }
-              return {
-                result: 'failure',
-                message: i18n('Peer counts are unavailable'),
-              }
-            }
-          },
+            },
+          ),
         },
         requires: ['nethermind'],
       })
@@ -736,7 +736,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
           fn: async (signal) => {
             try {
               let usage
-              if (config.storage === LOCAL_STORAGE_ID) {
+              if (storage === LOCAL_STORAGE_ID) {
                 usage = await localDiskUsage()
               } else {
                 const res = await execution.exec(['df', '-PB1', '/chain'], {
@@ -747,6 +747,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   throw new Error('df failed')
                 usage = parseDfBytes(res.stdout)
               }
+              signal.throwIfAborted()
               if (!usage) throw new Error('Unable to read disk usage')
               const vars = {
                 free: formatStorageSize(usage.available),
@@ -790,8 +791,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               lastDisk = { result, at: Date.now() }
               return result
             } catch {
-              // A stopped check's result is discarded; it must not count as a failure.
-              if (signal.aborted) return { result: 'starting', message: null }
+              signal.throwIfAborted()
               const now = Date.now()
               const staleSince = lastDisk?.at ?? (firstDiskFailureAt ??= now)
               const staleMs = now - staleSince

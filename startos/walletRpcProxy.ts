@@ -7,14 +7,15 @@ import { storeJson } from './fileModels/store.json'
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
 const UPSTREAM_TIMEOUT_MS = 60_000
-// Longer than the 60 s the StartOS proxy keeps an idle connection, so the proxy closes first.
-const KEEP_ALIVE_TIMEOUT_MS = 65_000
-// What clients are told: shorter than those 60 s, so none reuses a connection as it closes.
-const KEEP_ALIVE = { connection: 'keep-alive', 'keep-alive': 'timeout=55' }
+// The StartOS HTTP/1.1 idle timeout falls between the hint and backend timeout.
+const KEEP_ALIVE_HINT = 'timeout=55'
+const SERVER_OPTIONS = {
+  keepAliveTimeout: 65_000,
+  headersTimeout: 15_000,
+  requestTimeout: UPSTREAM_TIMEOUT_MS + 5_000,
+  connectionsCheckingInterval: 5_000,
+}
 const MAX_CONNECTIONS = 512
-// Checked every 5 s so a connection that sends nothing frees its slot on time.
-const SERVER_OPTIONS = { connectionsCheckingInterval: 5_000 }
-// A refused client does not get to keep its connection open.
 const CLOSE = { connection: 'close' }
 const SAFE_HEADER_NAME_RE = /^[a-z0-9-]+$/i
 const BLOCKED_CORS_HEADERS = new Set(['authorization', 'cookie'])
@@ -90,7 +91,6 @@ function sendJson(
     'content-type': 'application/json',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
-    ...(extraHeaders.connection === 'close' ? {} : KEEP_ALIVE),
     ...extraHeaders,
   })
   res.end(payload)
@@ -153,6 +153,8 @@ export async function runWalletRpcProxy({
       return
     }
 
+    if (res.shouldKeepAlive) res.setHeader('Keep-Alive', KEEP_ALIVE_HINT)
+
     if (req.method === 'OPTIONS') {
       req.resume()
       res.writeHead(204, {
@@ -163,7 +165,6 @@ export async function runWalletRpcProxy({
         ),
         'access-control-max-age': '600',
         'cache-control': 'no-store',
-        ...KEEP_ALIVE,
       })
       res.end()
       return
@@ -219,7 +220,6 @@ export async function runWalletRpcProxy({
         const responseHeaders: http.OutgoingHttpHeaders = {
           'access-control-allow-origin': '*',
           'cache-control': 'no-store',
-          ...KEEP_ALIVE,
         }
         for (const [key, value] of Object.entries(upstreamRes.headers)) {
           const lower = key.toLowerCase()
@@ -274,10 +274,7 @@ export async function runWalletRpcProxy({
     req.pipe(upstreamReq)
   })
 
-  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
   server.maxConnections = MAX_CONNECTIONS
-  server.headersTimeout = 15_000
-  server.requestTimeout = UPSTREAM_TIMEOUT_MS + 5_000
 
   try {
     await Promise.race([
