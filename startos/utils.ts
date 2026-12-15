@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { statfs } from 'node:fs/promises'
 import { isIPv6 } from 'node:net'
 import { availableParallelism, totalmem } from 'node:os'
-import { T } from '@start9labs/start-sdk'
+import { T, type healthFns } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
 
 export const WALLET_RPC_PORT = 8545
@@ -28,8 +28,10 @@ export const FULL_HISTORY_MIN_BYTES = 1800 * GiB
 export const DISK_CRITICAL_FREE_BYTES = 50 * GiB
 export const DISK_PRUNING_FREE_BYTES = 250 * GiB
 
-const MAX_PARTIAL_CHARS = 8192
+const MAX_LINE_BYTES = 2048
+const EMPTY_LINE = Buffer.alloc(0)
 const ANSI_RE = /\x1b\[[0-9;]*m/g
+const MAX_INCOMPLETE_PERCENT = 99.9
 
 export const adminRpcPort = (executionPort: number) =>
   executionPort === 8546 ? 8547 : 8546
@@ -42,6 +44,9 @@ export const generateWalletRpcToken = () => randomBytes(32).toString('hex')
 export const formatHostPort = (host: string, port: number | string) =>
   `${isIPv6(host) ? `[${host}]` : host}:${port}`
 
+const usableSharedGrant = (grant: T.GrantedSharedVolume) =>
+  !grant.readonly && grant.availability !== 'unavailable'
+
 export function storageReady(
   selected: string | null | undefined,
   grants: readonly T.GrantedSharedVolume[],
@@ -49,7 +54,18 @@ export function storageReady(
   if (!selected) return false
   if (selected === LOCAL_STORAGE_ID) return true
   const grant = grants.find((volume) => volume.id === selected)
-  return !!grant && !grant.readonly && grant.availability !== 'unavailable'
+  return !!grant && usableSharedGrant(grant)
+}
+
+/** A network share is eligible only as the current selection. */
+export function sharedStorageSelectionIssue(
+  grant: T.GrantedSharedVolume | undefined,
+  selected: string | null | undefined,
+) {
+  if (!grant || !usableSharedGrant(grant)) return 'unavailable'
+  // StartOS mounts network shares with soft I/O timeouts.
+  if (grant.kind === 'network' && grant.id !== selected) return 'network'
+  return null
 }
 
 export function asObject(value: unknown): Record<string, unknown> | null {
@@ -62,18 +78,41 @@ export async function rpc(
   method: string,
   params: unknown[],
   port: number,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  const timeout = AbortSignal.timeout(8000)
   const response = await fetch(`http://127.0.0.1:${port}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    signal: AbortSignal.timeout(8000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!response.ok) throw new Error(`RPC HTTP ${response.status}`)
   const body = asObject(await response.json())
   if (!body || body.error || body.result === undefined)
     throw new Error('RPC error')
   return body.result
+}
+
+/** One failed poll reports loading; the second in a row reports failure. Only a whole valid poll resets the count. */
+export function retryRpcCheck(
+  messages: { retry: string; failure: string },
+  check: (signal: AbortSignal) => Promise<healthFns.HealthCheckResult>,
+) {
+  let consecutiveErrors = 0
+  return async (signal: AbortSignal): Promise<healthFns.HealthCheckResult> => {
+    try {
+      const result = await check(signal)
+      signal.throwIfAborted()
+      consecutiveErrors = 0
+      return result
+    } catch {
+      signal.throwIfAborted()
+      return ++consecutiveErrors < 2
+        ? { result: 'loading', message: messages.retry }
+        : { result: 'failure', message: messages.failure }
+    }
+  }
 }
 
 export function parseHexNumber(value: unknown): number | null {
@@ -87,26 +126,70 @@ export function parseHexBigInt(value: unknown): bigint | null {
   return BigInt(value)
 }
 
-export function pad(text: string, width: number): string {
-  return text.length >= width
-    ? text.slice(0, width)
-    : text + ' '.repeat(width - text.length)
+// Both count and cut by code point, so a cut never leaves half of a surrogate pair.
+export function truncate(text: string, width: number, ellipsis = ''): string {
+  const chars = Array.from(text)
+  return chars.length > width
+    ? chars.slice(0, width - ellipsis.length).join('') + ellipsis
+    : text
 }
 
+export function pad(text: string, width: number): string {
+  const cut = truncate(text, width)
+  return cut + ' '.repeat(width - Array.from(cut).length)
+}
+
+export function codeFence(lines: readonly string[]): string {
+  let longest = 0
+  for (const line of lines)
+    for (const run of line.match(/`+/g) ?? [])
+      longest = Math.max(longest, run.length)
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+/** Rounded log percentages do not establish phase completion. */
+export const formatSyncPercent = (percent: number, completed = false) =>
+  (completed ? 100 : Math.min(percent, MAX_INCOMPLETE_PERCENT)).toFixed(1)
+
+/** A framer belongs to one output stream. */
 export class LineBuffer {
-  private partial = ''
+  private partial: Buffer | null = EMPTY_LINE
 
   push(chunk: Buffer | string): string[] {
-    const lines = (this.partial + chunk.toString()).split(/\r?\n/)
-    const tail = lines.pop() ?? ''
-    this.partial =
-      tail.length > MAX_PARTIAL_CHARS ? tail.slice(-MAX_PARTIAL_CHARS) : tail
-    return lines.map((line) => line.replace(ANSI_RE, ''))
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    const lines: string[] = []
+    let start = 0
+    while (start < data.length) {
+      const newline = data.indexOf(0x0a, start)
+      const part = data.subarray(start, newline < 0 ? data.length : newline)
+      const prefix = this.partial
+      let line: Buffer | null = null
+      if (prefix && prefix.length + part.length <= MAX_LINE_BYTES)
+        line = prefix.length ? Buffer.concat([prefix, part]) : part
+
+      if (newline < 0) {
+        this.partial = line ? Buffer.from(line) : null
+        break
+      }
+      this.partial = EMPTY_LINE
+      if (line)
+        lines.push(line.toString().replace(ANSI_RE, '').replace(/\r$/, ''))
+      start = newline + 1
+    }
+    return lines
   }
 }
 
-export const isHighRam = () => totalmem() >= HIGH_RAM_BYTES
+export const isHighRam = (ramBytes = totalmem()) => ramBytes >= HIGH_RAM_BYTES
 export const isPreferredRam = () => totalmem() >= PREFERRED_RAM_BYTES
+
+type MemoryProfile = 'shared' | 'dedicated'
+
+/** A saved Dedicated Node falls back to Shared Server below 24 GiB. */
+export const effectiveMemoryProfile = (
+  requested: MemoryProfile,
+  ramBytes = totalmem(),
+): MemoryProfile => (isHighRam(ramBytes) ? requested : 'shared')
 
 export function computeSyncThreads(cpuCount = availableParallelism()): number {
   const cores = Math.max(1, cpuCount)
@@ -115,8 +198,9 @@ export function computeSyncThreads(cpuCount = availableParallelism()): number {
   return cores
 }
 
-export function computeMemoryBudget(profile: 'shared' | 'dedicated') {
+export function computeMemoryBudget(requested: MemoryProfile) {
   const containerRamBytes = totalmem()
+  const profile = effectiveMemoryProfile(requested, containerRamBytes)
   const preferred = containerRamBytes >= PREFERRED_RAM_BYTES
   const roundMiB = (bytes: number) => Math.floor(bytes / MiB) * MiB
   const toHex = (bytes: number) => `0x${roundMiB(bytes).toString(16)}`
@@ -136,12 +220,8 @@ export function computeMemoryBudget(profile: 'shared' | 'dedicated') {
       containerRamBytes,
       dbSharedBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
       dbStateRowCacheBytes: preferred ? 512 * MiB : 256 * MiB,
-      pruningCacheMb: preferred
-        ? 4000
-        : containerRamBytes >= HIGH_RAM_BYTES
-          ? 2048
-          : 1024,
-      pruningDirtyCacheMb: containerRamBytes >= HIGH_RAM_BYTES ? 1536 : 768,
+      pruningCacheMb: preferred ? 4000 : 2048,
+      pruningDirtyCacheMb: 1536,
       flatBlockCacheBytes: preferred ? 2 * GiB : 1 * GiB,
       flatCompressedNodeBufferBytes: preferred ? 1 * GiB : 512 * MiB,
       flatArenaPageCacheBytes: preferred ? 4 * GiB : 2 * GiB,
@@ -238,28 +318,44 @@ export function formatAgeShort(seconds: number): string {
   return formatDuration(s * 1000)
 }
 
-const SNAP_PROGRESS_RE = /\|\s*Snap\s+([^:]+?):\s*\(\s*([\d.]+)\s*%\s*\)/i
+// The label starts on a non-space: adjacent whitespace quantifiers backtrack polynomially.
+const SNAP_PROGRESS_RE =
+  /\|\s*Snap\s+(\S[^:]*):\s*(?:\d+\s*)?\(\s*([\d.]+)\s*%\s*\)/i
+const HEALING_PROGRESS_RE =
+  /\|\s*(State Sync\s*\(Phase \d+ of \d+, healing\))\s+[\d.,]+\s*MB\s+branch(?:es:)?\s+([\d.]+)\s*%/i
 const PHASE_PROGRESS_RE =
-  /\|\s*(Old Headers|Old Bodies|Old Receipts|Beacon Headers)\s+([\d,]+)\s*\/\s*([\d,]+)\s*\(\s*([\d.]+)\s*%\s*\)/i
+  /\|\s*(Old Headers|Old Bodies|Old Receipts|Old Block Access Lists)\s*([\d,]+)\s*\/\s*([\d,]+)\s*\(\s*([\d.]+)\s*%\s*\)/i
+// Matched only on a "Changing sync" line; every quantifier here is followed by a different character class.
 const CHANGING_SYNC_RE =
-  /Changing sync\s+.+?\s+to\s+.+?\s+at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)\s*\|\s*peer:\s*\d+\s*\|\s*state:\s*\d+/i
+  /at pivot:\s*(\d+)\s*\|\s*header:\s*(\d+)\s*\|\s*target:\s*(\d+)/i
 const CLEARING_DB_RE =
   /Clearing database|Flat snap sync cannot resume a previous run/i
+const CLEARED_DB_RE = /Cleared database in/i
 const PROCESSED_BLOCK_RE = /\|\s*Processed\s+(\d+)\s*\|\s*([\d.]+)\s*ms/i
-const PHASE_ORDER = ['snap', 'old bodies', 'old receipts', 'old headers']
+const PHASE_ORDER = [
+  'snap',
+  'old bodies',
+  'old receipts',
+  'old block access lists',
+  'old headers',
+]
 
-type PhaseSample = {
+type PhaseProgress = {
   label: string
   percent: number
   currentItems?: string
   totalItems?: string
+  completed?: boolean
+  noEta?: true
+}
+
+type PhaseSample = PhaseProgress & {
   updatedAt: number
   firstPercent: number
   firstAt: number
 }
 
 export class SyncProgressTracker {
-  private readonly lines = new LineBuffer()
   private readonly phases = new Map<string, PhaseSample>()
   private clearingDbSince: number | null = null
   private pivot: number | null = null
@@ -268,9 +364,9 @@ export class SyncProgressTracker {
   private lastBlockMs: number | null = null
   private lastBlockAt: number | null = null
 
-  feed(chunk: Buffer | string): void {
+  feed(lines: readonly string[]): void {
     const now = Date.now()
-    for (const line of this.lines.push(chunk)) this.parseLine(line, now)
+    for (const line of lines) this.parseLine(line, now)
   }
 
   private parseLine(line: string, now: number): void {
@@ -290,46 +386,65 @@ export class SyncProgressTracker {
       return
     }
 
+    if (CLEARED_DB_RE.test(line)) {
+      this.clearingDbSince = null
+      return
+    }
+
     const snap = SNAP_PROGRESS_RE.exec(line)
     if (snap) {
-      const pct = Number(snap[2])
-      if (Number.isFinite(pct)) {
-        this.clearingDbSince = null
-        const detail = snap[1]
-          .trim()
-          .replace(/\s+/g, ' ')
-          .replace(/\(Phase (\d+) of (\d+)\)/i, '($1/$2)')
-        this.updatePhase(
-          'snap',
-          `Snap ${detail}`,
-          Math.min(100, Math.max(0, pct)),
-          now,
-        )
-      }
+      const detail = snap[1]
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/ left$/i, '')
+        .replace(/\(Phase (\d+) of (\d+)\)/i, '($1/$2)')
+      this.updatePhase(
+        'snap',
+        { label: `Snap ${detail}`, percent: Number(snap[2]) },
+        now,
+      )
+      return
+    }
+
+    const healing = HEALING_PROGRESS_RE.exec(line)
+    if (healing) {
+      this.updatePhase(
+        'snap',
+        {
+          label: healing[1]
+            .replace(/\s+/g, ' ')
+            .replace(/\(Phase (\d+) of (\d+), /i, '($1/$2, '),
+          percent: Number(healing[2]),
+          // Nethermind's branch progress cannot be extrapolated.
+          noEta: true,
+        },
+        now,
+      )
       return
     }
 
     const phase = PHASE_PROGRESS_RE.exec(line)
     if (phase) {
-      const pct = Number(phase[4])
-      if (Number.isFinite(pct)) {
-        const name = phase[1].trim()
-        const key = name.toLowerCase()
-        if (key === 'old bodies' || key === 'old receipts')
-          this.clearingDbSince = null
-        this.updatePhase(
-          key,
-          name,
-          Math.min(100, Math.max(0, pct)),
-          now,
-          phase[2],
-          phase[3],
-        )
-      }
+      const [, label, currentItems, totalItems, percent] = phase
+      const current = Number(currentItems.replaceAll(',', ''))
+      const total = Number(totalItems.replaceAll(',', ''))
+      this.updatePhase(
+        label.toLowerCase(),
+        {
+          label,
+          percent: Number(percent),
+          currentItems,
+          totalItems,
+          completed: total > 0 && current >= total,
+        },
+        now,
+      )
       return
     }
 
-    const changing = CHANGING_SYNC_RE.exec(line)
+    const changing = line.includes('Changing sync')
+      ? CHANGING_SYNC_RE.exec(line)
+      : null
     if (changing) {
       this.pivot = Number(changing[1])
       this.header = Number(changing[2])
@@ -337,22 +452,17 @@ export class SyncProgressTracker {
     }
   }
 
-  private updatePhase(
-    key: string,
-    label: string,
-    percent: number,
-    now: number,
-    currentItems?: string,
-    totalItems?: string,
-  ): void {
+  private updatePhase(key: string, progress: PhaseProgress, now: number): void {
+    if (!Number.isFinite(progress.percent)) return
+    if (key === 'snap' || key === 'old bodies' || key === 'old receipts')
+      this.clearingDbSince = null
+    const percent = Math.min(100, Math.max(0, progress.percent))
     const prev = this.phases.get(key)
     const resetBaseline =
-      !prev || prev.label !== label || percent < prev.percent
+      !prev || prev.label !== progress.label || percent < prev.percent
     this.phases.set(key, {
-      label,
+      ...progress,
       percent,
-      currentItems,
-      totalItems,
       updatedAt: now,
       firstPercent: resetBaseline ? percent : prev.firstPercent,
       firstAt: resetBaseline ? now : prev.firstAt,
@@ -372,6 +482,7 @@ export class SyncProgressTracker {
       percent: number
       currentItems?: string
       totalItems?: string
+      completed?: boolean
       etaMs: number | null
     }> = []
     for (const [key, entry] of this.phases) {
@@ -382,7 +493,12 @@ export class SyncProgressTracker {
       const elapsedMs = now - entry.firstAt
       const deltaPct = entry.percent - entry.firstPercent
       let etaMs: number | null = null
-      if (elapsedMs >= 120_000 && deltaPct >= 0.3 && entry.percent < 99.9) {
+      if (
+        !entry.noEta &&
+        elapsedMs >= 120_000 &&
+        deltaPct >= 0.3 &&
+        entry.percent < MAX_INCOMPLETE_PERCENT
+      ) {
         const est = ((100 - entry.percent) / deltaPct) * elapsedMs
         if (Number.isFinite(est) && est > 0 && est < 14 * 86_400_000)
           etaMs = est
@@ -393,6 +509,7 @@ export class SyncProgressTracker {
         percent: entry.percent,
         currentItems: entry.currentItems,
         totalItems: entry.totalItems,
+        completed: entry.completed,
         etaMs,
       })
     }

@@ -111,7 +111,7 @@ export const ethereumPulse = sdk.Action.withoutInput(
         version: '1',
         title: i18n('Ethereum Pulse'),
         message: i18n(
-          'Wallet RPC is not ready yet. Wait for Nethermind to start and try again.',
+          'Nethermind is not ready yet. Wait for it to start and try again.',
         ),
         result: null,
       }

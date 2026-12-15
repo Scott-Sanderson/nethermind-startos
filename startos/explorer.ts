@@ -1,14 +1,16 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { z } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
-import { LineBuffer, asObject, formatHostPort } from './utils'
+import { asObject, formatHostPort, truncate } from './utils'
 
 const SESSION_STATS_PATH = '/tmp/nethermind-session-stats.json'
 
 const PROCESSED_SINGLE_RE = /\|\s*Processed\s+(\d+)\s*\|\s*([\d.]+)\s*ms/i
 const PROCESSED_BATCH_RE =
   /\|\s*Processed\s+(\d+)\s*\.\.\.\s*(\d+)\s*\|\s*([\d.]+)\s*ms/i
-const BLOCK_TXS_RE = /\|\s*Blocks?\b.*?([\d.]+)\s*MGas\s*\|\s*([\d,]+)\s*txs/i
+// The lookbehind stops the number from being retried at every digit of a long run.
+const BLOCK_TXS_RE =
+  /\|\s*Blocks?\b.*?(?<![\d.])([\d.]+)\s*MGas\s*\|\s*([\d,]+)\s*txs/i
 const BLOCK_THROUGHPUT_RE =
   /\|\s*Block throughput\s+([\d.]+)\s*MGas\/s.*?\|\s*blobs\s+(\d+)/i
 
@@ -26,7 +28,6 @@ const sessionStatsShape = z.object({
 })
 
 export class SessionStatsTracker {
-  private readonly lines = new LineBuffer()
   private readonly startedAt = new Date().toISOString()
   private blocksValidated = 0
   private singleBlocksTimed = 0
@@ -39,8 +40,8 @@ export class SessionStatsTracker {
   private peakMGasPerSec: number | null = null
   private lastPersistedAt = 0
 
-  feed(chunk: Buffer | string): void {
-    for (const line of this.lines.push(chunk)) this.parseLine(line)
+  feed(lines: readonly string[]): void {
+    for (const line of lines) this.parseLine(line)
   }
 
   private parseLine(line: string): void {
@@ -150,7 +151,7 @@ function normalizeOsArch(raw: string): string {
     return 'macos/amd64'
   if (/windows.*(?:x86_64|amd64|x64)|(?:x86_64|amd64|x64).*windows/i.test(s))
     return 'win/amd64'
-  return s.length > 16 ? `${s.slice(0, 15)}…` : s
+  return truncate(s, 16, '…')
 }
 
 // devp2p client name, e.g. `Geth/v1.15.5-stable-abc/linux-amd64/go1.23.4`
@@ -169,13 +170,13 @@ export function parseClientInfo(name: unknown) {
 
   const rawFamily = parts[0]
   const matched = KNOWN_CLIENTS.find(([re]) => re.test(rawFamily))
-  const family = matched ? matched[1] : rawFamily.slice(0, 14)
+  const family = matched ? matched[1] : truncate(rawFamily, 14)
 
   const verToken = parts.slice(1).find((p) => /^v?\d+\.\d+/.test(p))
   let version = '—'
   if (verToken) {
     const clean = /^v?(\d+\.\d+(?:\.\d+)?)/.exec(verToken)
-    version = clean ? `v${clean[1]}` : verToken.slice(0, 12)
+    version = clean ? `v${clean[1]}` : truncate(verToken, 12)
   }
 
   const osToken = parts
@@ -284,7 +285,7 @@ export function decodeBuilder(extraDataHex: unknown): string {
     return i18n('${name} (local)', { name: 'Nethermind' })
   if (/geth/i.test(printable)) return i18n('${name} (local)', { name: 'Geth' })
   if (/reth/i.test(printable)) return i18n('${name} (local)', { name: 'Reth' })
-  return printable.length > 20 ? `${printable.slice(0, 19)}…` : printable
+  return truncate(printable, 20, '…')
 }
 
 export function formatGwei(wei: bigint): string {

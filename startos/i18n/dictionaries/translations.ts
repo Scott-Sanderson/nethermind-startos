@@ -12,10 +12,9 @@ export default {
     '7': 'Unidad de datos de StartOS (${free} libres / ${total})',
     '8': 'Unidad de datos de StartOS',
     '9': 'Elegir almacenamiento',
-    '10': '${name} (no disponible)',
     '11': 'El volumen seleccionado ya no está disponible',
     '12': 'Almacenamiento de la cadena',
-    '13': 'Conceda acceso de lectura y escritura a un volumen compartido en Volúmenes compartidos del sistema antes de seleccionarlo. La expiración continua en Mainnet requiere al menos 750 GiB libres (se recomienda SSD de 2 TB+ para el crecimiento y el consenso). Cambiar el almacenamiento no mueve los datos existentes.',
+    '13': 'Conceda acceso de lectura y escritura a un volumen compartido en Volúmenes compartidos del sistema antes de seleccionarlo. Los volúmenes de red y los que no están disponibles en este momento aparecen atenuados: los datos de la cadena necesitan un disco local. La expiración continua en Mainnet requiere al menos 750 GiB libres (se recomienda SSD de 2 TB+ para el crecimiento y el consenso). Cambiar el almacenamiento no mueve los datos existentes.',
     '14': 'Bloques recientes (${count})',
     '15': 'Servidor compartido (~12–16 GiB)',
     '16': 'Servidor compartido (~12–16 GiB, Rec.)',
@@ -70,8 +69,8 @@ export default {
     '65': 'Sincronizado en el bloque ${block} (cabeza hace ${age} • ${ms} ms/bloque)',
     '66': 'Sincronizado en el bloque ${block} (cabeza hace ${age})',
     '67': 'La ejecución está sincronizada',
-    '68': 'El RPC de billetera está ocupado; reintentando…',
-    '69': 'El RPC de billetera no está disponible',
+    '68': 'El RPC de Nethermind está ocupado; reintentando…',
+    '69': 'El RPC de Nethermind no responde',
     '70': 'Red de pares',
     '71': 'Esperando la asignación de puertos de pares',
     '72': 'El puerto de pares se reasignó a ${assigned} (configurado ${configured}). Ajuste el puerto externo en Red de pares para que coincida.',
@@ -125,7 +124,7 @@ export default {
     '116':
       'Inspeccione en vivo las tarifas de gas y blobs de Ethereum Mainnet, la quema EIP-1559, finalidad, constructores de bloques, mempool y las estadísticas de validación de su nodo — 100 % directamente desde su propio nodo.',
     '117':
-      'El RPC de billetera aún no está listo. Espere a que Nethermind inicie e inténtelo de nuevo.',
+      'Nethermind aún no está listo. Espere a que inicie e inténtelo de nuevo.',
     '118':
       'Nethermind aún no tiene un bloque cabeza sincronizado. Espere a que avance la sincronización e inténtelo de nuevo.',
     '119':
@@ -181,6 +180,8 @@ export default {
     '159': 'URL de Wallet RPC',
     '160':
       'Copie una de las siguientes URL en su cartera como red personalizada de Ethereum Mainnet (ID de cadena **1**, moneda **ETH**). Trate la URL como un secreto: cualquiera que la tenga puede consultar su nodo y difundir transacciones firmadas.',
+    '162':
+      'Los volúmenes de red no pueden almacenar datos de la cadena. Elija la unidad de datos de StartOS o un volumen en un disco local.',
   },
   de_DE: {
     '0': 'Wallet-RPC',
@@ -193,10 +194,9 @@ export default {
     '7': 'StartOS-Datenlaufwerk (${free} frei / ${total})',
     '8': 'StartOS-Datenlaufwerk',
     '9': 'Speicher auswählen',
-    '10': '${name} (nicht verfügbar)',
     '11': 'Zuvor ausgewählter Datenträger ist nicht verfügbar',
     '12': 'Blockchain-Speicher',
-    '13': 'Vor der Auswahl Lese- und Schreibzugriff auf ein freigegebenes Volume unter System-Freigegebene Volumes gewähren. Rollierender Ablauf benötigt mindestens 750 GiB frei (2-TB+-SSD für Wachstum und Konsens empfohlen). Ein Speicherwechsel verschiebt keine vorhandenen Daten.',
+    '13': 'Vor der Auswahl Lese- und Schreibzugriff auf ein freigegebenes Volume unter System-Freigegebene Volumes gewähren. Netzwerk-Volumes und derzeit nicht verfügbare Volumes sind ausgegraut: Blockchain-Daten brauchen ein lokales Laufwerk. Rollierender Ablauf benötigt mindestens 750 GiB frei (2-TB+-SSD für Wachstum und Konsens empfohlen). Ein Speicherwechsel verschiebt keine vorhandenen Daten.',
     '14': 'Aktuelle Blöcke (${count})',
     '15': 'Geteilter Server (~12–16 GiB)',
     '16': 'Geteilter Server (~12–16 GiB, Empf.)',
@@ -251,8 +251,8 @@ export default {
     '65': 'Synchronisiert bei Block ${block} (Head vor ${age} • ${ms} ms/Block)',
     '66': 'Synchronisiert bei Block ${block} (Head vor ${age})',
     '67': 'Ausführung ist synchronisiert',
-    '68': 'Wallet-RPC ist ausgelastet; neuer Versuch…',
-    '69': 'Wallet-RPC nicht verfügbar',
+    '68': 'Nethermind-RPC ist ausgelastet; neuer Versuch…',
+    '69': 'Nethermind-RPC antwortet nicht',
     '70': 'Peer-Netzwerk',
     '71': 'Warte auf Zuweisung der Peer-Ports',
     '72': 'Peer-Port wurde auf ${assigned} umgelegt (konfiguriert ${configured}). Passen Sie den externen Port unter Peer-Netzwerk an.',
@@ -306,7 +306,7 @@ export default {
     '116':
       'Prüfen Sie live Ethereum-Mainnet-Gas- und Blob-Gebühren, EIP-1559-ETH-Burn, Finalität, Block-Builder, Mempool und Ihre Sitzungs-Validierungsbilanz — 100 % direkt von Ihrem eigenen Node.',
     '117':
-      'Wallet-RPC ist noch nicht bereit. Warten Sie auf den Start von Nethermind und versuchen Sie es erneut.',
+      'Nethermind ist noch nicht bereit. Warten Sie auf den Start und versuchen Sie es erneut.',
     '118':
       'Nethermind hat noch keinen synchronisierten Head-Block. Warten Sie auf Synchronisierungsfortschritt und versuchen Sie es erneut.',
     '119':
@@ -363,6 +363,8 @@ export default {
     '159': 'Wallet-RPC-URL',
     '160':
       'Kopieren Sie eine der folgenden URLs als benutzerdefiniertes Ethereum-Mainnet-Netzwerk in Ihre Wallet (Chain-ID **1**, Währung **ETH**). Behandeln Sie die URL als Geheimnis — jeder mit dieser URL kann Ihren Node abfragen und signierte Transaktionen senden.',
+    '162':
+      'Netzwerk-Volumes können keine Blockchain-Daten aufnehmen. Wählen Sie das StartOS-Datenlaufwerk oder ein Volume auf einem lokalen Datenträger.',
   },
   pl_PL: {
     '0': 'Wallet RPC',
@@ -375,10 +377,9 @@ export default {
     '7': 'Dysk danych StartOS (wolne ${free} / ${total})',
     '8': 'Dysk danych StartOS',
     '9': 'Wybierz magazyn',
-    '10': '${name} (niedostępny)',
     '11': 'Poprzednio wybrany wolumen jest niedostępny',
     '12': 'Magazyn łańcucha',
-    '13': 'Nadaj uprawnienia odczytu i zapisu do wolumenu współdzielonego w Systemowych wolumenach współdzielonych przed wyborem. Wygasanie kroczące w Mainnet wymaga co najmniej 750 GiB wolnego miejsca (zalecany SSD 2 TB+ na wzrost łańcucha i konsensus). Zmiana magazynu nie przenosi istniejących danych.',
+    '13': 'Nadaj uprawnienia odczytu i zapisu do wolumenu współdzielonego w Systemowych wolumenach współdzielonych przed wyborem. Wolumeny sieciowe i wolumeny obecnie niedostępne są wyszarzone: dane łańcucha wymagają dysku lokalnego. Wygasanie kroczące w Mainnet wymaga co najmniej 750 GiB wolnego miejsca (zalecany SSD 2 TB+ na wzrost łańcucha i konsensus). Zmiana magazynu nie przenosi istniejących danych.',
     '14': 'Ostatnie bloki (${count})',
     '15': 'Współdzielony (~12–16 GiB)',
     '16': 'Współdzielony (~12–16 GiB, Zalec.)',
@@ -433,8 +434,8 @@ export default {
     '65': 'Zsynchronizowano na bloku ${block} (głowa ${age} temu • ${ms} ms/blok)',
     '66': 'Zsynchronizowano na bloku ${block} (głowa ${age} temu)',
     '67': 'Wykonanie zsynchronizowane',
-    '68': 'RPC portfela jest zajęte; ponawianie…',
-    '69': 'RPC portfela jest niedostępne',
+    '68': 'RPC Nethermind jest zajęte; ponawianie…',
+    '69': 'RPC Nethermind nie odpowiada',
     '70': 'Sieć peerów',
     '71': 'Oczekiwanie na przypisanie portów peerów',
     '72': 'Port peerów został zmieniony na ${assigned} (skonfigurowano ${configured}). Ustaw pasujący port zewnętrzny w Sieci peerów.',
@@ -488,7 +489,7 @@ export default {
     '116':
       'Sprawdź na żywo opłaty gazu i blobów Ethereum Mainnet, spalanie EIP-1559, finalność, twórców bloków, mempool i wynik walidacji Twojego węzła — w 100% bezpośrednio z własnego węzła.',
     '117':
-      'RPC portfela nie jest jeszcze gotowe. Poczekaj na uruchomienie Nethermind i spróbuj ponownie.',
+      'Nethermind nie jest jeszcze gotowy. Poczekaj na jego uruchomienie i spróbuj ponownie.',
     '118':
       'Nethermind nie ma jeszcze zsynchronizowanego bloku głowy. Poczekaj na postęp synchronizacji i spróbuj ponownie.',
     '119':
@@ -544,6 +545,8 @@ export default {
     '159': 'Adres URL Wallet RPC',
     '160':
       'Skopiuj jeden z poniższych adresów URL do portfela jako własną sieć Ethereum Mainnet (ID łańcucha **1**, waluta **ETH**). Traktuj ten adres jak tajne hasło — każdy, kto go zna, może odpytywać Twój węzeł i rozgłaszać podpisane transakcje.',
+    '162':
+      'Wolumeny sieciowe nie mogą przechowywać danych łańcucha. Wybierz dysk danych StartOS lub wolumen na dysku lokalnym.',
   },
   fr_FR: {
     '0': 'RPC de portefeuille',
@@ -556,10 +559,9 @@ export default {
     '7': 'Disque de données StartOS (${free} libres / ${total})',
     '8': 'Disque de données StartOS',
     '9': 'Choisir le stockage',
-    '10': '${name} (indisponible)',
     '11': 'Le volume précédemment sélectionné est indisponible',
     '12': 'Stockage de la chaîne',
-    '13': 'Accordez l’accès en lecture/écriture à un volume partagé dans Volumes partagés du système avant de le sélectionner. L’expiration glissante sur Mainnet nécessite au moins 750 Gio libres (SSD de 2 To+ recommandé pour la croissance et le consensus). Changer de stockage ne déplace pas les données existantes.',
+    '13': 'Accordez l’accès en lecture/écriture à un volume partagé dans Volumes partagés du système avant de le sélectionner. Les volumes réseau et les volumes actuellement indisponibles sont grisés : les données de la chaîne nécessitent un disque local. L’expiration glissante sur Mainnet nécessite au moins 750 Gio libres (SSD de 2 To+ recommandé pour la croissance et le consensus). Changer de stockage ne déplace pas les données existantes.',
     '14': 'Blocs récents (${count})',
     '15': 'Serveur partagé (~12–16 Gio)',
     '16': 'Serveur partagé (~12–16 Gio, Rec.)',
@@ -614,8 +616,8 @@ export default {
     '65': 'Synchronisé au bloc ${block} (tête il y a ${age} • ${ms} ms/bloc)',
     '66': 'Synchronisé au bloc ${block} (tête il y a ${age})',
     '67': 'Exécution synchronisée',
-    '68': 'Le RPC de portefeuille est occupé ; nouvelle tentative…',
-    '69': 'Le RPC de portefeuille est indisponible',
+    '68': 'Le RPC de Nethermind est occupé ; nouvelle tentative…',
+    '69': 'Le RPC de Nethermind ne répond pas',
     '70': 'Réseau de pairs',
     '71': 'En attente des affectations de ports de pairs',
     '72': 'Le port des pairs a été réaffecté à ${assigned} (configuré ${configured}). Faites correspondre le port externe sur Réseau de pairs.',
@@ -669,7 +671,7 @@ export default {
     '116':
       'Consultez en direct les frais de gaz et de blobs sur Ethereum Mainnet, le burn EIP-1559, la finalité, les constructeurs de blocs, le mempool et le bilan de validation de votre nœud — 100 % directement depuis votre propre nœud.',
     '117':
-      'Le RPC de portefeuille n’est pas encore prêt. Attendez le démarrage de Nethermind et réessayez.',
+      'Nethermind n’est pas encore prêt. Attendez son démarrage et réessayez.',
     '118':
       'Nethermind n’a pas encore de bloc de tête synchronisé. Attendez la progression de la synchronisation et réessayez.',
     '119':
@@ -726,5 +728,7 @@ export default {
     '159': 'URL RPC de portefeuille',
     '160':
       'Copiez l’une des URL ci-dessous dans votre portefeuille comme réseau personnalisé Ethereum Mainnet (ID de chaîne **1**, devise **ETH**). Traitez cette URL comme un secret : toute personne la possédant peut interroger votre nœud et diffuser des transactions signées.',
+    '162':
+      'Les volumes réseau ne peuvent pas contenir les données de la chaîne. Choisissez le disque de données StartOS ou un volume sur un disque local.',
   },
 } satisfies Record<string, LangDict>

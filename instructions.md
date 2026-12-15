@@ -16,7 +16,7 @@ Nethermind needs a separate Ethereum consensus client, such as **Nimbus**, to fo
 
 ## Getting set up
 
-1. Run **Settings** when StartOS asks for it. Choose where to store the blockchain — the StartOS data drive or a shared volume you have granted Nethermind read/write access to — and check the **Memory profile**, which is preselected for your server's RAM:
+1. Run **Settings** when StartOS asks for it. Choose where to store the blockchain — the StartOS data drive or a shared volume on a local disk that you have granted Nethermind read/write access to (network volumes are not supported) — and check the **Memory profile**, which is preselected for your server's RAM:
    - **Shared Server** (~12–16 GiB for Nethermind plus its consensus client) leaves room for other services. It is recommended on a 32 GB server.
    - **Dedicated Node** (~20–24 GiB or more) uses larger caches for faster sync and RPC. It is recommended on a 64 GB server, and is hidden when the server has too little RAM for it.
 2. In the same form, pick how much history to keep. **Rolling expiry** (the default) keeps about five months of blocks and receipts and needs at least 750 GiB. **Post-Merge history** needs 1.3 TiB or more and **Full block history** 1.8 TiB or more. Changing storage later starts a new sync on the new location; switching to more history may too.

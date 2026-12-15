@@ -7,6 +7,16 @@ import { storeJson } from './fileModels/store.json'
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
 const UPSTREAM_TIMEOUT_MS = 60_000
+// The StartOS HTTP/1.1 idle timeout falls between the hint and backend timeout.
+const KEEP_ALIVE_HINT = 'timeout=55'
+const SERVER_OPTIONS = {
+  keepAliveTimeout: 65_000,
+  headersTimeout: 15_000,
+  requestTimeout: UPSTREAM_TIMEOUT_MS + 5_000,
+  connectionsCheckingInterval: 5_000,
+}
+const MAX_CONNECTIONS = 512
+const CLOSE = { connection: 'close' }
 const SAFE_HEADER_NAME_RE = /^[a-z0-9-]+$/i
 const BLOCKED_CORS_HEADERS = new Set(['authorization', 'cookie'])
 const STRIPPED_REQUEST_HEADERS = new Set([
@@ -126,22 +136,24 @@ export async function runWalletRpcProxy({
     maxSockets: 64,
   })
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     // Trust the TLS marker only from the StartOS proxy.
     if (
       req.socket.remoteAddress !== osIp ||
       req.headers['x-forwarded-proto'] !== 'https'
     ) {
       req.resume()
-      sendJson(res, 403, { error: 'HTTPS required' })
+      sendJson(res, 403, { error: 'HTTPS required' }, CLOSE)
       return
     }
 
     if (!isAuthorizedPath(req.url, expectedDigest)) {
       req.resume()
-      sendJson(res, 401, { error: 'Unauthorized' })
+      sendJson(res, 401, { error: 'Unauthorized' }, CLOSE)
       return
     }
+
+    if (res.shouldKeepAlive) res.setHeader('Keep-Alive', KEEP_ALIVE_HINT)
 
     if (req.method === 'OPTIONS') {
       req.resume()
@@ -262,8 +274,7 @@ export async function runWalletRpcProxy({
     req.pipe(upstreamReq)
   })
 
-  server.headersTimeout = 15_000
-  server.requestTimeout = UPSTREAM_TIMEOUT_MS + 5_000
+  server.maxConnections = MAX_CONNECTIONS
 
   try {
     await Promise.race([

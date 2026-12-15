@@ -6,8 +6,12 @@ import { configure } from '../actions/configure'
 import { i18n } from '../i18n'
 import { generateWalletRpcToken, storageReady } from '../utils'
 
-export const seed = sdk.setupOnInit(async (effects) => {
-  await storeJson.merge(effects, {})
+export const seed = sdk.setupOnInit(async (effects, kind) => {
+  // A backup holds the settings but never the chain, so a restored node reports its sync again.
+  await storeJson.merge(
+    effects,
+    kind === 'restore' ? { fullySynced: false } : {},
+  )
 
   const stored = await storeJson.read().once()
   const updates: { jwtSecret?: string; walletRpcToken?: string } = {}
