@@ -52,10 +52,7 @@ const inputSpec = InputSpec.of({
     const unusable: string[] = []
     for (const grant of writableGrants) {
       values[grant.id] = grant.name
-      if (
-        grant.id !== selected &&
-        sharedStorageSelectionIssue(grant, selected)
-      )
+      if (grant.id !== selected && sharedStorageSelectionIssue(grant, selected))
         unusable.push(grant.id)
     }
     if (selected && selected !== LOCAL_STORAGE_ID && !values[selected])

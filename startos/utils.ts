@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { statfs } from 'node:fs/promises'
 import { isIPv6 } from 'node:net'
 import { availableParallelism, totalmem } from 'node:os'
-import { T } from '@start9labs/start-sdk'
+import { T, type healthFns } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
 
 export const WALLET_RPC_PORT = 8545
@@ -92,6 +92,27 @@ export async function rpc(
   if (!body || body.error || body.result === undefined)
     throw new Error('RPC error')
   return body.result
+}
+
+/** One failed poll reports loading; the second in a row reports failure. Only a whole valid poll resets the count. */
+export function retryRpcCheck(
+  messages: { retry: string; failure: string },
+  check: (signal: AbortSignal) => Promise<healthFns.HealthCheckResult>,
+) {
+  let consecutiveErrors = 0
+  return async (signal: AbortSignal): Promise<healthFns.HealthCheckResult> => {
+    try {
+      const result = await check(signal)
+      signal.throwIfAborted()
+      consecutiveErrors = 0
+      return result
+    } catch {
+      signal.throwIfAborted()
+      return ++consecutiveErrors < 2
+        ? { result: 'loading', message: messages.retry }
+        : { result: 'failure', message: messages.failure }
+    }
+  }
 }
 
 export function parseHexNumber(value: unknown): number | null {

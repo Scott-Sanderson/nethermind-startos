@@ -1,5 +1,4 @@
 import { isIP } from 'node:net'
-import type { healthFns } from '@start9labs/start-sdk'
 import { sdk } from './sdk'
 import { i18n } from './i18n'
 import { recordStorageSynced, storeJson } from './fileModels/store.json'
@@ -24,6 +23,7 @@ import {
   localDiskUsage,
   parseDfBytes,
   parseHexNumber,
+  retryRpcCheck,
   rpc,
   storageReady,
   usedPercent,
@@ -35,26 +35,6 @@ import { runWalletRpcProxy } from './walletRpcProxy'
 const DISK_STALE_MS = 15 * 60_000
 
 const num = (n: number) => n.toLocaleString('en-US')
-
-function retryRpcCheck(
-  messages: { retry: string; failure: string },
-  check: (signal: AbortSignal) => Promise<healthFns.HealthCheckResult>,
-) {
-  let consecutiveErrors = 0
-  return async (signal: AbortSignal): Promise<healthFns.HealthCheckResult> => {
-    try {
-      const result = await check(signal)
-      signal.throwIfAborted()
-      consecutiveErrors = 0
-      return result
-    } catch {
-      signal.throwIfAborted()
-      return ++consecutiveErrors < 2
-        ? { result: 'loading', message: messages.retry }
-        : { result: 'failure', message: messages.failure }
-    }
-  }
-}
 
 function peerNetworkTrigger(
   effects: Parameters<typeof sdk.getOutboundGateway>[0],

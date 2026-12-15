@@ -30,8 +30,7 @@ export async function recordStorageSynced(
   await storeJson.update(
     effects,
     (current) => {
-      if (signal.aborted || !current || current.storage !== storage)
-        return null
+      if (signal.aborted || !current || current.storage !== storage) return null
       completion = current.fullySynced ? 'already-synced' : 'completed'
       return current.fullySynced ? null : { ...current, fullySynced: true }
     },
