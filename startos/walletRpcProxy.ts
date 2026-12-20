@@ -17,7 +17,7 @@ const SERVER_OPTIONS = {
 }
 const MAX_CONNECTIONS = 512
 const CLOSE = { connection: 'close' }
-// One log line per burst of refusals: a scanner on a public address must not fill the log.
+// At most one log line per interval: a scanner on a public address must not fill the log.
 const REFUSAL_REPORT_INTERVAL_MS = 10 * 60_000
 const SAFE_HEADER_NAME_RE = /^[a-z0-9-]+$/i
 const BLOCKED_CORS_HEADERS = new Set(['authorization', 'cookie'])
@@ -115,6 +115,51 @@ function sendText(
   res.end(payload)
 }
 
+/**
+ * Counts refused requests and writes the count, never the path: a refused path
+ * can be the real token with one character wrong.
+ *
+ * The first refusal after a quiet spell is written at once. Later ones are
+ * counted and written as one line when the interval since the last line ends.
+ * So every refusal is in the log within one interval of happening, and lines
+ * are never closer together than that. `stop` writes a count still waiting.
+ */
+export function refusalReporter(
+  intervalMs: number,
+  write: (line: string) => void,
+): { note: () => void; stop: () => void } {
+  let waiting = 0
+  let lastReport = -Infinity
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const report = () => {
+    timer = null
+    if (waiting === 0) return
+    write(
+      `Wallet RPC refused ${waiting} request${waiting === 1 ? '' : 's'} without a valid token in the URL. The full URL is under Actions → Wallet RPC URL.`,
+    )
+    waiting = 0
+    lastReport = performance.now()
+  }
+  return {
+    note: () => {
+      waiting++
+      if (timer) return
+      const wait = lastReport + intervalMs - performance.now()
+      if (wait <= 0) {
+        report()
+        return
+      }
+      timer = setTimeout(report, wait)
+      // The proxy's shutdown stops the reporter; the timer must not hold the process open.
+      timer.unref()
+    },
+    stop: () => {
+      if (timer) clearTimeout(timer)
+      report()
+    },
+  }
+}
+
 export async function runWalletRpcProxy({
   effects,
   listenPort,
@@ -158,20 +203,9 @@ export async function runWalletRpcProxy({
     maxSockets: 64,
   })
 
-  // The count is the whole report. A refused path is never logged: it can be
-  // the real token with one character wrong.
-  let refusals = 0
-  let lastRefusalReport = -Infinity
-  const noteRefusal = () => {
-    refusals++
-    const now = performance.now()
-    if (now - lastRefusalReport < REFUSAL_REPORT_INTERVAL_MS) return
-    console.warn(
-      `Wallet RPC refused ${refusals} request${refusals === 1 ? '' : 's'} without a valid token in the URL. The full URL is under Actions → Wallet RPC URL.`,
-    )
-    refusals = 0
-    lastRefusalReport = now
-  }
+  const refusals = refusalReporter(REFUSAL_REPORT_INTERVAL_MS, (line) =>
+    console.warn(line),
+  )
 
   const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     // Trust the TLS marker only from the StartOS proxy.
@@ -208,7 +242,7 @@ export async function runWalletRpcProxy({
 
     if (!authorized) {
       req.resume()
-      noteRefusal()
+      refusals.note()
       const headers = { ...CLOSE, 'access-control-allow-origin': '*' }
       // A person who opens the bare address in a browser gets a sentence, not JSON.
       if (req.method === 'GET' || req.method === 'HEAD')
@@ -340,6 +374,7 @@ export async function runWalletRpcProxy({
     ])
   } finally {
     lifetime.abort()
+    refusals.stop()
     await new Promise<void>((resolve) => {
       server.close(() => resolve())
       server.closeAllConnections()
