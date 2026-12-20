@@ -115,6 +115,61 @@ export function retryRpcCheck(
   }
 }
 
+const SLOT_SECONDS = 12
+/**
+ * Three slots. The execution client cannot tell an empty slot from a block it
+ * has not received, so a tighter limit would trip on every empty slot. This one
+ * allows a single empty slot followed by a late block and stops before a fourth
+ * slot begins.
+ */
+export const HEAD_STALE_AFTER_SECONDS = 3 * SLOT_SECONDS
+/** A head older than this, or stamped over a minute ahead of the clock, is a node that still has a backlog to sync. */
+const HEAD_SYNCING_AFTER_SECONDS = 600
+const HEAD_AHEAD_OF_CLOCK_SECONDS = 60
+
+export type HeadFreshness = 'fresh' | 'stale' | 'syncing'
+
+export function headFreshness(ageSeconds: number): HeadFreshness {
+  if (
+    ageSeconds < -HEAD_AHEAD_OF_CLOCK_SECONDS ||
+    ageSeconds > HEAD_SYNCING_AFTER_SECONDS
+  )
+    return 'syncing'
+  return ageSeconds > HEAD_STALE_AFTER_SECONDS ? 'stale' : 'fresh'
+}
+
+/** The node's newest block and how long ago it was produced. */
+export async function latestBlock(
+  port: number,
+  signal: AbortSignal,
+): Promise<{ blockNumber: number | null; age: number }> {
+  const latest = asObject(
+    await rpc('eth_getBlockByNumber', ['latest', false], port, signal),
+  )
+  signal.throwIfAborted()
+  const timestamp = parseHexNumber(latest?.timestamp)
+  if (timestamp === null) throw new Error('Invalid block')
+  return {
+    blockNumber: parseHexNumber(latest?.number),
+    age: Date.now() / 1000 - timestamp,
+  }
+}
+
+/** True when the node reports that it is not syncing and its newest block is recent. */
+export async function atChainHead(
+  port: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const syncing = await rpc('eth_syncing', [], port, signal)
+  signal.throwIfAborted()
+  if (syncing !== false) return false
+  return headFreshness((await latestBlock(port, signal)).age) === 'fresh'
+}
+
+/** `url` without `suffix` at its end; unchanged when it does not end with it. */
+export const withoutSuffix = (url: string, suffix: string): string =>
+  suffix && url.endsWith(suffix) ? url.slice(0, -suffix.length) : url
+
 export function parseHexNumber(value: unknown): number | null {
   if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null
   const n = parseInt(value.slice(2), 16)

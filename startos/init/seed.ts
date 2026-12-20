@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { sdk } from '../sdk'
 import { storeJson } from '../fileModels/store.json'
 import { configure } from '../actions/configure'
+import { walletRpc } from '../actions/wallet-rpc'
 import { i18n } from '../i18n'
 import { generateWalletRpcToken, storageReady } from '../utils'
 
@@ -37,4 +38,23 @@ export const watchStorage = sdk.setupOnInit(async (effects) => {
         'Choose writable blockchain storage (2 TB+ SSD recommended) and a memory profile before starting Nethermind. 32 GB of RAM is the recommended minimum for Ethereum Mainnet (64 GB if you run other heavy services); review the RAM warning in Settings.',
       ),
     })
+})
+
+// The Interfaces page shows Wallet RPC addresses that cannot work without the
+// token, so point at the action that returns the whole URL. StartOS drops a
+// task when its action runs, so raising it on every init would bring it back
+// after each update: the store remembers that it has been offered.
+//
+// An install and a restore offer it whatever the store says. Both begin with
+// StartOS's default addresses, so the whole URL may have changed, and a backup
+// keeps the flag but not a task that was still waiting when it was taken.
+export const offerWalletUrl = sdk.setupOnInit(async (effects, kind) => {
+  const fresh = kind === 'install' || kind === 'restore'
+  if (!fresh && (await storeJson.read((s) => s.walletUrlOffered).once())) return
+  await sdk.action.createOwnTask(effects, walletRpc, 'optional', {
+    reason: i18n(
+      'To connect MetaMask, Rabby or another wallet to your node, get the full URL here. The addresses on the Interfaces page do not work without your token.',
+    ),
+  })
+  await storeJson.merge(effects, { walletUrlOffered: true })
 })

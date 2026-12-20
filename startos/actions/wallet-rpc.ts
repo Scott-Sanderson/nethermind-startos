@@ -5,6 +5,7 @@ import {
   WALLET_RPC_HOST_ID,
   WALLET_RPC_PORT,
   generateWalletRpcToken,
+  withoutSuffix,
 } from '../utils'
 
 const { InputSpec, Value } = sdk
@@ -24,11 +25,11 @@ export const walletRpc = sdk.Action.withInput(
   async () => ({
     name: i18n('Wallet RPC URL'),
     description: i18n(
-      'Show the authenticated Wallet RPC URLs to paste into Ethereum wallets, or generate a new token.',
+      'Show the full URL, token included, to paste into MetaMask, Rabby or another Ethereum wallet. You can also generate a new token here.',
     ),
     warning: null,
     allowedStatuses: 'any',
-    group: null,
+    group: i18n('Wallet'),
     visibility: 'enabled',
     access: 'user',
   }),
@@ -41,9 +42,12 @@ export const walletRpc = sdk.Action.withInput(
       await storeJson.merge(effects, { walletRpcToken: token })
     }
 
-    const address = (await sdk.host.getOwn(effects, WALLET_RPC_HOST_ID).once())
-      ?.bindings[WALLET_RPC_PORT]?.interfaces[WALLET_RPC_HOST_ID]?.addressInfo
-      .nonLocal
+    const addressInfo = (
+      await sdk.host.getOwn(effects, WALLET_RPC_HOST_ID).once()
+    )?.bindings[WALLET_RPC_PORT]?.interfaces[WALLET_RPC_HOST_ID]?.addressInfo
+    const address = addressInfo?.nonLocal
+    // The exported addresses end in a placeholder where the token goes.
+    const placeholder = addressInfo?.suffix ?? ''
     const rank = (h: { metadata: { kind: string }; hostname: string }) =>
       h.metadata.kind === 'public-domain'
         ? 0
@@ -59,7 +63,12 @@ export const walletRpc = sdk.Action.withInput(
               .format('hostname-info')
               .filter((h) => h.ssl)
               .sort((a, b) => rank(a) - rank(b))
-              .map((h) => address.toUrl(h).replace(/\/+$/, '')),
+              .map((h) =>
+                withoutSuffix(address.toUrl(h), placeholder).replace(
+                  /\/+$/,
+                  '',
+                ),
+              ),
           ),
         ]
       : []
@@ -69,7 +78,7 @@ export const walletRpc = sdk.Action.withInput(
         version: '1',
         title: i18n('Wallet RPC URL'),
         message: i18n(
-          'No HTTPS address is enabled on Wallet RPC. Enable one under Interfaces → Wallet RPC, then run this action again.',
+          'No HTTPS address is enabled on Wallet RPC. Enable one under Interfaces → Wallet RPC (needs token), then run this action again.',
         ),
         result: null,
       }
@@ -78,7 +87,7 @@ export const walletRpc = sdk.Action.withInput(
       version: '1',
       title: i18n('Wallet RPC URL'),
       message: i18n(
-        'Copy one of the URLs below into your wallet as a custom Ethereum Mainnet network (Chain ID **1**, currency **ETH**). Treat the URL as a secret — anyone with it can query your node and broadcast signed transactions.',
+        'Copy one of the URLs below into your wallet as a custom Ethereum Mainnet network (Chain ID **1**, currency **ETH**). Each URL reaches the same node at a different address: use one that the device running your wallet can reach. Treat the URL as a secret — anyone with it can query your node and broadcast signed transactions.',
       ),
       result: {
         type: 'group',

@@ -13,6 +13,7 @@ import {
   SyncProgressTracker,
   adminRpcPort,
   asObject,
+  atChainHead,
   computeMemoryBudget,
   computeSyncThreads,
   formatAgeShort,
@@ -20,6 +21,8 @@ import {
   formatHostPort,
   formatStorageSize,
   formatSyncPercent,
+  headFreshness,
+  latestBlock,
   localDiskUsage,
   parseDfBytes,
   parseHexNumber,
@@ -33,6 +36,8 @@ import { SessionStatsTracker } from './explorer'
 import { runWalletRpcProxy } from './walletRpcProxy'
 
 const DISK_STALE_MS = 15 * 60_000
+// One slot: a check that reports the chain head re-reads it about once per block.
+const HEAD_POLL_MS = 12_000
 
 const num = (n: number) => n.toLocaleString('en-US')
 
@@ -279,6 +284,9 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               effects: serviceEffects,
               listenPort: WALLET_RPC_PORT,
               upstreamPort: rpcUpstreamPort,
+              unauthorizedHint: i18n(
+                'This address needs your Wallet RPC token. In StartOS, open Nethermind, go to Actions → Wallet RPC URL, and copy the full URL from there. If you generated a new token, the old URL no longer works.',
+              ),
               abort,
             })
             return null
@@ -286,20 +294,47 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
         },
         ready: {
           display: i18n('Wallet RPC'),
-          fn: () =>
-            sdk.healthCheck.checkPortListening(effects, WALLET_RPC_PORT, {
-              successMessage: i18n('Wallet RPC is ready'),
-              errorMessage: i18n('Waiting for Wallet RPC'),
-              timeoutMessage: i18n('Waiting for Wallet RPC'),
-              timeout: 5_000,
-            }),
+          trigger: sdk.trigger.statusTrigger(HEAD_POLL_MS, {
+            starting: 1_000,
+            failure: 5_000,
+          }),
+          fn: retryRpcCheck(
+            {
+              retry: i18n('Nethermind RPC is busy; retrying…'),
+              failure: i18n('Nethermind RPC is not responding'),
+            },
+            async (signal) => {
+              const listening = await sdk.healthCheck.checkPortListening(
+                effects,
+                WALLET_RPC_PORT,
+                {
+                  successMessage: i18n('Wallet RPC is ready'),
+                  errorMessage: i18n('Waiting for Wallet RPC'),
+                  timeoutMessage: i18n('Waiting for Wallet RPC'),
+                  timeout: 5_000,
+                },
+              )
+              signal.throwIfAborted()
+              if (listening.result !== 'success') return listening
+              // The proxy answers from whatever state the node has, so a
+              // listening port alone would call a node that is behind ready.
+              return (await atChainHead(rpcUpstreamPort, signal))
+                ? listening
+                : {
+                    result: 'loading',
+                    message: i18n(
+                      'The node is behind the chain head; wallets would show old data until Execution Sync is synced',
+                    ),
+                  }
+            },
+          ),
         },
         requires: ['nethermind'],
       })
       .addHealthCheck('execution-sync', {
         ready: {
           display: i18n('Execution Sync'),
-          trigger: sdk.trigger.statusTrigger(30_000, {
+          trigger: sdk.trigger.statusTrigger(HEAD_POLL_MS, {
             starting: 5_000,
             loading: 10_000,
             failure: 10_000,
@@ -436,26 +471,18 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 }
               }
 
-              const latest = asObject(
-                await rpc(
-                  'eth_getBlockByNumber',
-                  ['latest', false],
-                  rpcUpstreamPort,
-                  signal,
-                ),
+              const { blockNumber, age } = await latestBlock(
+                rpcUpstreamPort,
+                signal,
               )
-              signal.throwIfAborted()
-              const timestamp = parseHexNumber(latest?.timestamp)
-              const blockNumber = parseHexNumber(latest?.number)
-              if (timestamp === null) throw new Error('Invalid block')
-              const age = Date.now() / 1000 - timestamp
-              if (age < -60 || age > 600) {
+              const freshness = headFreshness(age)
+              if (freshness === 'syncing') {
                 sawSyncing = true
                 return {
                   result: 'loading',
                   waiting: true,
                   message:
-                    blockNumber && blockNumber > 0 && age > 600
+                    blockNumber && blockNumber > 0 && age > 0
                       ? i18n(
                           'At block ${block} (${age} behind); waiting for consensus',
                           {
@@ -466,6 +493,21 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                       : i18n('Execution is ready; waiting for consensus'),
                 }
               }
+              // Not behind by enough to call it syncing, but no longer at the head.
+              if (freshness === 'stale')
+                return {
+                  result: 'loading',
+                  waiting: true,
+                  message: blockNumber
+                    ? i18n(
+                        'At block ${block}, no new block for ${age}; waiting for consensus',
+                        {
+                          block: num(blockNumber),
+                          age: formatAgeShort(age),
+                        },
+                      )
+                    : i18n('Execution is ready; waiting for consensus'),
+                }
 
               syncProgress.clear()
               if (!fullySynced) {

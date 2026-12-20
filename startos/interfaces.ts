@@ -36,15 +36,21 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
   })
   const rpc = sdk.createInterface(effects, {
     id: WALLET_RPC_HOST_ID,
-    name: i18n('Wallet RPC'),
+    name: i18n('Wallet RPC (needs token)'),
     description: i18n(
-      'Authenticated Ethereum JSON-RPC for wallets. Run the Wallet RPC URL action for your tokenized URL.',
+      'These addresses are incomplete without your token. To connect MetaMask, Rabby or another wallet, copy the full URL from Actions → Wallet RPC URL.',
     ),
     type: 'api',
     masked: false,
     schemeOverride: null,
     username: null,
-    path: '',
+    // The token cannot be exported: every installed service can read an
+    // interface. The page that lists these addresses shows no description, so
+    // each address ends in a placeholder that says where the token comes from.
+    // That page cuts an address to one line, and a window narrower than about
+    // 1400 px loses the placeholder, so the name above says it too: the name is
+    // the page's title and is never cut.
+    path: `/${i18n('token-from-Actions-Wallet-RPC-URL')}`,
     query: {},
   })
 

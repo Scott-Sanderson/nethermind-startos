@@ -1,58 +1,48 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '2.3.0:1',
+  version: '2.3.0:2',
   releaseNotes: {
-    en_US: `Stability fixes for Nethermind 2.3.0.
+    en_US: `Wallet RPC is easier to find and more honest about whether it is ready.
 
-- Wallets no longer lose their connection to Wallet RPC after a few seconds of inactivity.
-- Wallet RPC and the health checks ride out a stall of a few seconds on a busy server instead of restarting.
-- Execution Sync shows progress through the last stages of Snap Sync, and stops reporting that the previous state database is being cleared once that has finished.
-- Execution Sync no longer rounds progress up to 100.0% before it is complete, and names Nethermind's RPC instead of Wallet RPC when the node is too busy to answer.
-- The "sync complete" notification is sent again after you move the blockchain to different storage or restore from a backup.
-- A peer with an unusual client name can no longer garble the Connected Peers page.
-- On a server that no longer has enough RAM for Dedicated Node, Nethermind runs with the Shared Server memory limits.
-- Network shared volumes can no longer be chosen for blockchain storage. A node that already uses one keeps running; move it to a local disk when you can.`,
-    es_ES: `Correcciones de estabilidad para Nethermind 2.3.0.
+- The Wallet RPC interface is now named Wallet RPC (needs token), its description says that its addresses need your token, and each address ends in a placeholder that names the Wallet RPC URL action, where you get the full URL. The action sits in a new Wallet group and names MetaMask and Rabby.
+- A task points to the Wallet RPC URL action after you install, update to this version, or restore from a backup. It goes away when you run the action.
+- An address used without the token now explains itself: opened in a browser it shows where to get the full URL, and wallets and apps receive the same sentence with the 401 response.
+- Wallet RPC reports ready only while the node is at the chain head. If Nethermind is syncing, or no new block has arrived for 36 seconds, it says the node is behind.
+- Execution Sync no longer says "Synced" when the newest block is old. It shows how long ago the last block arrived and that it is waiting for consensus.
+- The service log counts requests refused for a missing or wrong token, without recording the address that was tried.`,
+    es_ES: `RPC de cartera es más fácil de encontrar y más claro sobre si está listo.
 
-- Las billeteras ya no pierden la conexión con RPC de cartera tras unos segundos de inactividad.
-- RPC de cartera y las comprobaciones de estado toleran una pausa de unos segundos en un servidor ocupado en lugar de reiniciarse.
-- Sincronización de ejecución muestra el progreso durante las últimas etapas de Snap Sync y deja de indicar que se está limpiando la base de datos de estado anterior cuando eso ha terminado.
-- Sincronización de ejecución ya no redondea el progreso a 100.0% antes de completarse, y nombra el RPC de Nethermind en lugar de RPC de cartera cuando el nodo está demasiado ocupado para responder.
-- La notificación de sincronización completada vuelve a enviarse después de mover la cadena de bloques a otro almacenamiento o de restaurar una copia de seguridad.
-- Un par con un nombre de cliente inusual ya no puede desordenar la página Pares conectados.
-- En un servidor que ya no tiene suficiente RAM para Nodo dedicado, Nethermind funciona con los límites de memoria de Servidor compartido.
-- Los volúmenes compartidos de red ya no pueden elegirse para almacenar la cadena. Un nodo que ya usa uno sigue funcionando; trasládelo a un disco local cuando pueda.`,
-    de_DE: `Stabilitätskorrekturen für Nethermind 2.3.0.
+- La interfaz RPC de cartera se llama ahora RPC de cartera (requiere token), su descripción indica que sus direcciones necesitan su token, y cada dirección termina en un marcador que nombra la acción URL de Wallet RPC, donde se obtiene la URL completa. La acción está en un nuevo grupo Cartera y menciona MetaMask y Rabby.
+- Una tarea señala la acción URL de Wallet RPC después de instalar, de actualizar a esta versión o de restaurar una copia de seguridad. Desaparece cuando ejecuta la acción.
+- Una dirección usada sin el token ahora se explica sola: abierta en un navegador muestra dónde obtener la URL completa, y las billeteras y aplicaciones reciben la misma frase con la respuesta 401.
+- RPC de cartera solo indica que está listo mientras el nodo está en la cabeza de la cadena. Si Nethermind está sincronizando, o no ha llegado ningún bloque nuevo en 36 segundos, indica que el nodo va por detrás.
+- Sincronización de ejecución ya no dice «Sincronizado» cuando el bloque más reciente es antiguo. Muestra cuánto hace que llegó el último bloque y que espera al consenso.
+- El registro del servicio cuenta las solicitudes rechazadas por un token ausente o incorrecto, sin anotar la dirección que se intentó.`,
+    de_DE: `Wallet-RPC ist leichter zu finden und zeigt ehrlicher an, ob es bereit ist.
 
-- Wallets verlieren die Verbindung zu Wallet-RPC nicht mehr nach wenigen Sekunden Inaktivität.
-- Wallet-RPC und die Zustandsprüfungen überstehen eine Verzögerung von wenigen Sekunden auf einem ausgelasteten Server, statt neu zu starten.
-- Ausführungs-Synchronisierung zeigt den Fortschritt auch in den letzten Phasen von Snap-Sync an und meldet nicht länger, dass die vorherige Zustands-DB bereinigt wird, sobald das abgeschlossen ist.
-- Ausführungs-Synchronisierung rundet den Fortschritt nicht mehr auf 100.0% auf, bevor er abgeschlossen ist, und nennt das Nethermind-RPC statt Wallet-RPC, wenn der Node zu beschäftigt ist, um zu antworten.
-- Die Benachrichtigung über die abgeschlossene Synchronisierung wird erneut gesendet, nachdem Sie die Blockchain auf einen anderen Speicher verlegt oder ein Backup wiederhergestellt haben.
-- Ein Peer mit einem ungewöhnlichen Client-Namen kann die Seite Verbundene Peers nicht mehr durcheinanderbringen.
-- Auf einem Server, der nicht mehr genug RAM für Dedizierter Node hat, läuft Nethermind mit den Speichergrenzen von Geteilter Server.
-- Netzwerk-Volumes können nicht mehr als Blockchain-Speicher gewählt werden. Ein Node, der bereits eines nutzt, läuft weiter; verlegen Sie ihn bei Gelegenheit auf ein lokales Laufwerk.`,
-    pl_PL: `Poprawki stabilności dla Nethermind 2.3.0.
+- Die Schnittstelle Wallet-RPC heißt jetzt Wallet-RPC (Token erforderlich), ihre Beschreibung weist darauf hin, dass ihre Adressen Ihr Token benötigen, und jede Adresse endet mit einem Platzhalter, der die Aktion Wallet-RPC-URL nennt, in der Sie die vollständige URL erhalten. Die Aktion steht in der neuen Gruppe Wallet und nennt MetaMask und Rabby.
+- Eine Aufgabe weist auf die Aktion Wallet-RPC-URL hin: nach der Installation, nach dem Update auf diese Version und nach dem Wiederherstellen aus einem Backup. Sie verschwindet, sobald Sie die Aktion ausführen.
+- Eine ohne Token verwendete Adresse erklärt sich jetzt selbst: Im Browser geöffnet zeigt sie, wo Sie die vollständige URL erhalten, und Wallets und Apps erhalten denselben Satz mit der 401-Antwort.
+- Wallet-RPC meldet sich nur als bereit, solange der Node an der Spitze der Chain ist. Wenn Nethermind synchronisiert oder seit 36 Sekunden kein neuer Block eingetroffen ist, meldet es, dass der Node zurückliegt.
+- Ausführungs-Synchronisierung meldet nicht mehr „Synchronisiert“, wenn der neueste Block alt ist. Sie zeigt, wie lange der letzte Block zurückliegt, und dass sie auf den Konsens wartet.
+- Das Dienstprotokoll zählt Anfragen, die wegen eines fehlenden oder falschen Tokens abgelehnt wurden, ohne die versuchte Adresse aufzuzeichnen.`,
+    pl_PL: `Wallet RPC łatwiej znaleźć i rzetelniej informuje, czy jest gotowe.
 
-- Portfele nie tracą już połączenia z Wallet RPC po kilku sekundach bezczynności.
-- Wallet RPC i kontrole stanu wytrzymują kilkusekundowy przestój na obciążonym serwerze, zamiast uruchamiać się ponownie.
-- Synchronizacja wykonawcza pokazuje postęp w ostatnich etapach Snap Sync i przestaje zgłaszać czyszczenie poprzedniej bazy stanu, gdy zostało ono zakończone.
-- Synchronizacja wykonawcza nie zaokrągla już postępu do 100.0% przed jego zakończeniem, i wskazuje RPC Nethermind zamiast Wallet RPC, gdy węzeł jest zbyt zajęty, by odpowiedzieć.
-- Powiadomienie o zakończeniu synchronizacji jest ponownie wysyłane po przeniesieniu łańcucha bloków na inny magazyn lub przywróceniu kopii zapasowej.
-- Peer z nietypową nazwą klienta nie może już zniekształcić strony Połączone peery.
-- Na serwerze, który nie ma już dość pamięci RAM dla profilu Dedykowany, Nethermind działa z limitami pamięci profilu Współdzielony.
-- Sieciowych wolumenów współdzielonych nie można już wybrać jako magazynu łańcucha. Węzeł, który już z takiego korzysta, działa dalej; przenieś go na dysk lokalny, gdy będzie to możliwe.`,
-    fr_FR: `Correctifs de stabilité pour Nethermind 2.3.0.
+- Interfejs Wallet RPC nazywa się teraz Wallet RPC (wymaga tokena), jego opis informuje, że adresy wymagają Twojego tokena, a każdy adres kończy się symbolem zastępczym, który wskazuje akcję Adres URL Wallet RPC, gdzie otrzymasz pełny adres URL. Akcja znajduje się w nowej grupie Portfel i wymienia MetaMask oraz Rabby.
+- Zadanie wskazuje akcję Adres URL Wallet RPC po instalacji, po aktualizacji do tej wersji i po przywróceniu z kopii zapasowej. Znika po uruchomieniu akcji.
+- Adres użyty bez tokena sam się teraz objaśnia: otwarty w przeglądarce pokazuje, skąd wziąć pełny adres URL, a portfele i aplikacje otrzymują to samo zdanie wraz z odpowiedzią 401.
+- Wallet RPC zgłasza gotowość tylko wtedy, gdy węzeł jest na czole łańcucha. Jeśli Nethermind się synchronizuje lub przez 36 sekund nie nadszedł nowy blok, informuje, że węzeł jest w tyle.
+- Synchronizacja wykonawcza nie zgłasza już „Zsynchronizowano”, gdy najnowszy blok jest stary. Pokazuje, jak dawno nadszedł ostatni blok, i że czeka na konsensus.
+- Dziennik usługi zlicza żądania odrzucone z powodu brakującego lub błędnego tokena, nie zapisując adresu, którego próbowano.`,
+    fr_FR: `RPC de portefeuille est plus facile à trouver et indique plus fidèlement s’il est prêt.
 
-- Les portefeuilles ne perdent plus leur connexion à RPC de portefeuille après quelques secondes d’inactivité.
-- RPC de portefeuille et les contrôles d’état supportent un blocage de quelques secondes sur un serveur chargé au lieu de redémarrer.
-- Synchronisation d’exécution affiche la progression pendant les dernières étapes de Snap Sync et cesse d’indiquer le nettoyage de la base d’état précédente une fois celui-ci terminé.
-- Synchronisation d’exécution n’arrondit plus la progression à 100.0% avant qu’elle soit terminée, et désigne le RPC de Nethermind au lieu de RPC de portefeuille lorsque le nœud est trop occupé pour répondre.
-- La notification de fin de synchronisation est de nouveau envoyée après le déplacement de la blockchain vers un autre stockage ou la restauration d’une sauvegarde.
-- Un pair au nom de client inhabituel ne peut plus désorganiser la page Pairs connectés.
-- Sur un serveur qui n’a plus assez de RAM pour Nœud dédié, Nethermind fonctionne avec les limites de mémoire de Serveur partagé.
-- Les volumes partagés réseau ne peuvent plus être choisis pour le stockage de la chaîne. Un nœud qui en utilise déjà un continue de fonctionner ; déplacez-le vers un disque local dès que possible.`,
+- L’interface RPC de portefeuille s’appelle désormais RPC de portefeuille (jeton requis), sa description indique que ses adresses nécessitent votre jeton, et chaque adresse se termine par un texte de substitution qui nomme l’action URL RPC de portefeuille, où vous obtenez l’URL complète. L’action se trouve dans un nouveau groupe Portefeuille et mentionne MetaMask et Rabby.
+- Une tâche signale l’action URL RPC de portefeuille après l’installation, après la mise à jour vers cette version et après une restauration depuis une sauvegarde. Elle disparaît lorsque vous lancez l’action.
+- Une adresse utilisée sans le jeton s’explique désormais d’elle-même : ouverte dans un navigateur, elle indique où obtenir l’URL complète, et les portefeuilles et applications reçoivent la même phrase avec la réponse 401.
+- RPC de portefeuille ne se déclare prêt que lorsque le nœud est à la tête de la chaîne. Si Nethermind se synchronise, ou si aucun nouveau bloc n’est arrivé depuis 36 secondes, il indique que le nœud est en retard.
+- Synchronisation d’exécution n’affiche plus « Synchronisé » lorsque le bloc le plus récent est ancien. Elle indique depuis combien de temps le dernier bloc est arrivé et qu’elle attend le consensus.
+- Le journal du service compte les requêtes refusées pour un jeton absent ou incorrect, sans enregistrer l’adresse essayée.`,
   },
   migrations: { up: async () => {}, down: IMPOSSIBLE },
 })

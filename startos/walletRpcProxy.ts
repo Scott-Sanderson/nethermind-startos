@@ -17,6 +17,8 @@ const SERVER_OPTIONS = {
 }
 const MAX_CONNECTIONS = 512
 const CLOSE = { connection: 'close' }
+// One log line per burst of refusals: a scanner on a public address must not fill the log.
+const REFUSAL_REPORT_INTERVAL_MS = 10 * 60_000
 const SAFE_HEADER_NAME_RE = /^[a-z0-9-]+$/i
 const BLOCKED_CORS_HEADERS = new Set(['authorization', 'cookie'])
 const STRIPPED_REQUEST_HEADERS = new Set([
@@ -96,15 +98,35 @@ function sendJson(
   res.end(payload)
 }
 
+function sendText(
+  res: http.ServerResponse,
+  status: number,
+  text: string,
+  extraHeaders: http.OutgoingHttpHeaders = {},
+) {
+  if (res.headersSent || res.writableEnded || res.destroyed) return
+  const payload = `${text}\n`
+  res.writeHead(status, {
+    'content-type': 'text/plain; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+    ...extraHeaders,
+  })
+  res.end(payload)
+}
+
 export async function runWalletRpcProxy({
   effects,
   listenPort,
   upstreamPort,
+  unauthorizedHint,
   abort,
 }: {
   effects: T.Effects
   listenPort: number
   upstreamPort: number
+  /** Tells whoever reaches the address without a valid token where the full URL is. */
+  unauthorizedHint: string
   abort: AbortSignal
 }): Promise<void> {
   const tokens = storeJson.read((s) => s.walletRpcToken)
@@ -136,6 +158,21 @@ export async function runWalletRpcProxy({
     maxSockets: 64,
   })
 
+  // The count is the whole report. A refused path is never logged: it can be
+  // the real token with one character wrong.
+  let refusals = 0
+  let lastRefusalReport = -Infinity
+  const noteRefusal = () => {
+    refusals++
+    const now = performance.now()
+    if (now - lastRefusalReport < REFUSAL_REPORT_INTERVAL_MS) return
+    console.warn(
+      `Wallet RPC refused ${refusals} request${refusals === 1 ? '' : 's'} without a valid token in the URL. The full URL is under Actions → Wallet RPC URL.`,
+    )
+    refusals = 0
+    lastRefusalReport = now
+  }
+
   const server = http.createServer(SERVER_OPTIONS, (req, res) => {
     // Trust the TLS marker only from the StartOS proxy.
     if (
@@ -147,14 +184,12 @@ export async function runWalletRpcProxy({
       return
     }
 
-    if (!isAuthorizedPath(req.url, expectedDigest)) {
-      req.resume()
-      sendJson(res, 401, { error: 'Unauthorized' }, CLOSE)
-      return
-    }
+    const authorized = isAuthorizedPath(req.url, expectedDigest)
+    if (authorized && res.shouldKeepAlive)
+      res.setHeader('Keep-Alive', KEEP_ALIVE_HINT)
 
-    if (res.shouldKeepAlive) res.setHeader('Keep-Alive', KEEP_ALIVE_HINT)
-
+    // A preflight carries no secret and is answered either way, so a browser
+    // goes on to send the request and can read why it was refused.
     if (req.method === 'OPTIONS') {
       req.resume()
       res.writeHead(204, {
@@ -165,8 +200,26 @@ export async function runWalletRpcProxy({
         ),
         'access-control-max-age': '600',
         'cache-control': 'no-store',
+        ...(authorized ? {} : CLOSE),
       })
       res.end()
+      return
+    }
+
+    if (!authorized) {
+      req.resume()
+      noteRefusal()
+      const headers = { ...CLOSE, 'access-control-allow-origin': '*' }
+      // A person who opens the bare address in a browser gets a sentence, not JSON.
+      if (req.method === 'GET' || req.method === 'HEAD')
+        sendText(res, 401, unauthorizedHint, headers)
+      else
+        sendJson(
+          res,
+          401,
+          { error: 'Unauthorized', message: unauthorizedHint },
+          headers,
+        )
       return
     }
 
