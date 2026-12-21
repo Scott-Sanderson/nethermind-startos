@@ -6,6 +6,7 @@ import {
   DISK_CRITICAL_FREE_BYTES,
   DISK_PRUNING_FREE_BYTES,
   ENGINE_API_PORT,
+  HEAD_POLL_MS,
   LOCAL_STORAGE_ID,
   PEER_HOST_ID,
   WALLET_RPC_PORT,
@@ -13,7 +14,8 @@ import {
   SyncProgressTracker,
   adminRpcPort,
   asObject,
-  atChainHead,
+  chainHead,
+  type ChainHead,
   computeMemoryBudget,
   computeSyncThreads,
   formatAgeShort,
@@ -21,13 +23,12 @@ import {
   formatHostPort,
   formatStorageSize,
   formatSyncPercent,
-  headFreshness,
-  latestBlock,
   localDiskUsage,
   parseDfBytes,
-  parseHexNumber,
+  readExecutionChainStatus,
   retryRpcCheck,
   rpc,
+  staleHead,
   storageReady,
   usedPercent,
   walletRpcUpstreamPort,
@@ -36,10 +37,48 @@ import { SessionStatsTracker } from './explorer'
 import { runWalletRpcProxy } from './walletRpcProxy'
 
 const DISK_STALE_MS = 15 * 60_000
-// One slot: a check that reports the chain head re-reads it about once per block.
-const HEAD_POLL_MS = 12_000
+const executionRpcMessages = {
+  retry: i18n('Nethermind RPC is busy; retrying…'),
+  failure: i18n('Nethermind RPC is not responding'),
+}
+const waitingForConsensus = i18n('Execution is ready; waiting for consensus')
 
 const num = (n: number) => n.toLocaleString('en-US')
+
+/** Execution Sync's message for a head that is not fresh. */
+function staleHeadMessage(head: ChainHead): string {
+  const block = num(head.blockNumber ?? 0)
+  switch (staleHead(head)) {
+    case 'no-block':
+      return waitingForConsensus
+    case 'ahead-of-clock':
+      return i18n(
+        'At block ${block}, newest block is dated ${ahead} ahead of the server clock; check the server time',
+        { block, ahead: formatAgeShort(-head.age) },
+      )
+    case 'old':
+      return i18n(
+        'At block ${block}, newest block is ${age} old; check the consensus client',
+        { block, age: formatAgeShort(head.age) },
+      )
+  }
+}
+
+/** The same, as one part of the history download's progress. */
+function staleHeadPart(head: ChainHead): string | null {
+  switch (staleHead(head)) {
+    case 'no-block':
+      return null
+    case 'ahead-of-clock':
+      return i18n('Newest block dated ${ahead} ahead of the server clock', {
+        ahead: formatAgeShort(-head.age),
+      })
+    case 'old':
+      return i18n('Newest block ${age} old', {
+        age: formatAgeShort(head.age),
+      })
+  }
+}
 
 function peerNetworkTrigger(
   effects: Parameters<typeof sdk.getOutboundGateway>[0],
@@ -299,11 +338,8 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             failure: 5_000,
           }),
           fn: retryRpcCheck(
-            {
-              retry: i18n('Nethermind RPC is busy; retrying…'),
-              failure: i18n('Nethermind RPC is not responding'),
-            },
-            async (signal) => {
+            executionRpcMessages,
+            async function checkWalletRpc(signal) {
               const listening = await sdk.healthCheck.checkPortListening(
                 effects,
                 WALLET_RPC_PORT,
@@ -316,14 +352,16 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
               )
               signal.throwIfAborted()
               if (listening.result !== 'success') return listening
-              // The proxy answers from whatever state the node has, so a
-              // listening port alone would call a node that is behind ready.
-              return (await atChainHead(rpcUpstreamPort, signal))
+              const status = await readExecutionChainStatus(
+                rpcUpstreamPort,
+                signal,
+              )
+              return chainHead(status)?.freshness === 'fresh'
                 ? listening
                 : {
                     result: 'loading',
                     message: i18n(
-                      'The node is behind the chain head; wallets would show old data until Execution Sync is synced',
+                      'Wallets may show stale data. Check Execution Sync.',
                     ),
                   }
             },
@@ -340,26 +378,24 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
             failure: 10_000,
           }),
           fn: retryRpcCheck(
-            {
-              retry: i18n('Nethermind RPC is busy; retrying…'),
-              failure: i18n('Nethermind RPC is not responding'),
-            },
-            async (signal) => {
-              const syncing = await rpc(
-                'eth_syncing',
-                [],
+            executionRpcMessages,
+            async function checkExecutionSync(signal) {
+              const status = await readExecutionChainStatus(
                 rpcUpstreamPort,
                 signal,
               )
               signal.throwIfAborted()
               const snap = syncProgress.snapshot()
 
-              if (syncing !== false) {
-                const details = asObject(syncing)
-                if (!details) throw new Error('Invalid sync status')
+              if (status.kind === 'syncing') {
                 sawSyncing = true
-                const current = parseHexNumber(details.currentBlock)
-                const highest = parseHexNumber(details.highestBlock)
+                const { current, highest } = status
+                // While old history downloads the head can still go stale: say so,
+                // since Wallet RPC sends the user here.
+                const staleHead =
+                  status.head && status.head.freshness !== 'fresh'
+                    ? staleHeadPart(status.head)
+                    : null
                 const target = highest && highest > 0 ? highest : snap.target
                 const targetPart = target
                   ? i18n('Target block ${block}', { block: num(target) })
@@ -395,6 +431,7 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                       }),
                     )
                   else if (targetPart) parts.push(targetPart)
+                  if (staleHead) parts.push(staleHead)
                   return { result: 'loading', message: parts.join(' • ') }
                 }
 
@@ -419,22 +456,25 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                   return {
                     result: 'loading',
                     waiting: true,
-                    message: i18n('Execution is ready; waiting for consensus'),
+                    message: waitingForConsensus,
                   }
 
                 if (current && highest)
                   return {
                     result: 'loading',
-                    message: i18n(
-                      'Syncing blocks: ${current} / ${highest} (${percentage}%)',
-                      {
-                        current: num(current),
-                        highest: num(highest),
-                        percentage: formatSyncPercent(
-                          (current / highest) * 100,
-                        ),
-                      },
-                    ),
+                    message: [
+                      i18n(
+                        'Syncing blocks: ${current} / ${highest} (${percentage}%)',
+                        {
+                          current: num(current),
+                          highest: num(highest),
+                          percentage: formatSyncPercent(
+                            (current / highest) * 100,
+                          ),
+                        },
+                      ),
+                      ...(staleHead ? [staleHead] : []),
+                    ].join(' • '),
                   }
 
                 if (snap.header && snap.target)
@@ -471,43 +511,15 @@ export const main = sdk.setupMain(async ({ effects: serviceEffects }) =>
                 }
               }
 
-              const { blockNumber, age } = await latestBlock(
-                rpcUpstreamPort,
-                signal,
-              )
-              const freshness = headFreshness(age)
-              if (freshness === 'syncing') {
-                sawSyncing = true
+              const { blockNumber, age, freshness } = status
+              if (freshness !== 'fresh') {
+                if (freshness === 'syncing') sawSyncing = true
                 return {
                   result: 'loading',
                   waiting: true,
-                  message:
-                    blockNumber && blockNumber > 0 && age > 0
-                      ? i18n(
-                          'At block ${block} (${age} behind); waiting for consensus',
-                          {
-                            block: num(blockNumber),
-                            age: formatAgeShort(age),
-                          },
-                        )
-                      : i18n('Execution is ready; waiting for consensus'),
+                  message: staleHeadMessage(status),
                 }
               }
-              // Not behind by enough to call it syncing, but no longer at the head.
-              if (freshness === 'stale')
-                return {
-                  result: 'loading',
-                  waiting: true,
-                  message: blockNumber
-                    ? i18n(
-                        'At block ${block}, no new block for ${age}; waiting for consensus',
-                        {
-                          block: num(blockNumber),
-                          age: formatAgeShort(age),
-                        },
-                      )
-                    : i18n('Execution is ready; waiting for consensus'),
-                }
 
               syncProgress.clear()
               if (!fullySynced) {

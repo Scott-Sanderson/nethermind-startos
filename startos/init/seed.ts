@@ -8,7 +8,8 @@ import { i18n } from '../i18n'
 import { generateWalletRpcToken, storageReady } from '../utils'
 
 export const seed = sdk.setupOnInit(async (effects, kind) => {
-  // A backup holds the settings but never the chain, so a restored node reports its sync again.
+  // A backup holds the settings but never the chain, so a restored node that
+  // is seen syncing reports its sync again.
   await storeJson.merge(
     effects,
     kind === 'restore' ? { fullySynced: false } : {},

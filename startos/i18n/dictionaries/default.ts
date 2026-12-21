@@ -61,7 +61,6 @@ const dict = {
   'Syncing state nodes • Header ${header} / ${target}': 58,
   'Syncing state (target block ${highest})': 59,
   'Execution is syncing': 60,
-  'At block ${block} (${age} behind); waiting for consensus': 61,
   'Execution Sync Complete': 62,
   'Nethermind has finished syncing Ethereum Mainnet at block ${block}.': 63,
   'Nethermind has finished syncing Ethereum Mainnet.': 64,
@@ -165,11 +164,14 @@ const dict = {
   Wallet: 163,
   'To connect MetaMask, Rabby or another wallet to your node, get the full URL here. The addresses on the Interfaces page do not work without your token.': 164,
   'This address needs your Wallet RPC token. In StartOS, open Nethermind, go to Actions → Wallet RPC URL, and copy the full URL from there. If you generated a new token, the old URL no longer works.': 165,
-  'At block ${block}, no new block for ${age}; waiting for consensus': 166,
-  'The node is behind the chain head; wallets would show old data until Execution Sync is synced': 167,
+  'At block ${block}, newest block is ${age} old; check the consensus client': 166,
+  'Wallets may show stale data. Check Execution Sync.': 167,
   // A URL path segment: letters, digits and hyphens only, in every language.
   'token-from-Actions-Wallet-RPC-URL': 168,
   'Wallet RPC (needs token)': 169,
+  'Newest block ${age} old': 170,
+  'At block ${block}, newest block is dated ${ahead} ahead of the server clock; check the server time': 171,
+  'Newest block dated ${ahead} ahead of the server clock': 172,
 } as const
 
 export type I18nKey = keyof typeof dict

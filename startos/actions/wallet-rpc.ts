@@ -5,7 +5,6 @@ import {
   WALLET_RPC_HOST_ID,
   WALLET_RPC_PORT,
   generateWalletRpcToken,
-  withoutSuffix,
 } from '../utils'
 
 const { InputSpec, Value } = sdk
@@ -36,18 +35,9 @@ export const walletRpc = sdk.Action.withInput(
   inputSpec,
   async () => null,
   async ({ effects, input }) => {
-    let token = await storeJson.read((s) => s.walletRpcToken).once()
-    if (input.rotate || !token) {
-      token = generateWalletRpcToken()
-      await storeJson.merge(effects, { walletRpcToken: token })
-    }
-
-    const addressInfo = (
-      await sdk.host.getOwn(effects, WALLET_RPC_HOST_ID).once()
-    )?.bindings[WALLET_RPC_PORT]?.interfaces[WALLET_RPC_HOST_ID]?.addressInfo
-    const address = addressInfo?.nonLocal
-    // The exported addresses end in a placeholder where the token goes.
-    const placeholder = addressInfo?.suffix ?? ''
+    const address = (await sdk.host.getOwn(effects, WALLET_RPC_HOST_ID).once())
+      ?.bindings[WALLET_RPC_PORT]?.interfaces[WALLET_RPC_HOST_ID]?.addressInfo
+      .nonLocal
     const rank = (h: { metadata: { kind: string }; hostname: string }) =>
       h.metadata.kind === 'public-domain'
         ? 0
@@ -63,12 +53,7 @@ export const walletRpc = sdk.Action.withInput(
               .format('hostname-info')
               .filter((h) => h.ssl)
               .sort((a, b) => rank(a) - rank(b))
-              .map((h) =>
-                withoutSuffix(address.toUrl(h), placeholder).replace(
-                  /\/+$/,
-                  '',
-                ),
-              ),
+              .map((h) => new URL(address.toUrl(h)).origin),
           ),
         ]
       : []
@@ -82,6 +67,19 @@ export const walletRpc = sdk.Action.withInput(
         ),
         result: null,
       }
+
+    // Only once there is a URL to show: a new token with nowhere to show it
+    // would break every saved URL and give the user nothing to paste.
+    // Decided under the file's writer lock, so the URL carries the token stored.
+    let token = ''
+    await storeJson.update(effects, (current) => {
+      const store = current ?? storeJson.validate({})
+      token =
+        (!input.rotate && store.walletRpcToken) || generateWalletRpcToken()
+      return token === store.walletRpcToken
+        ? null
+        : { ...store, walletRpcToken: token }
+    })
 
     return {
       version: '1',

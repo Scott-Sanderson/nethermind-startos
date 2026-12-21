@@ -17,7 +17,8 @@ const SERVER_OPTIONS = {
 }
 const MAX_CONNECTIONS = 512
 const CLOSE = { connection: 'close' }
-// At most one log line per interval: a scanner on a public address must not fill the log.
+// About one log line per interval while the proxy runs: a scanner on a public
+// address must not fill the log.
 const REFUSAL_REPORT_INTERVAL_MS = 10 * 60_000
 const SAFE_HEADER_NAME_RE = /^[a-z0-9-]+$/i
 const BLOCKED_CORS_HEADERS = new Set(['authorization', 'cookie'])
@@ -81,16 +82,16 @@ function allowedCorsHeaders(requested: string | string[] | undefined): string {
   return [...names].join(', ')
 }
 
-function sendJson(
+function sendBody(
   res: http.ServerResponse,
   status: number,
-  body: Record<string, string>,
-  extraHeaders: http.OutgoingHttpHeaders = {},
+  contentType: string,
+  payload: string,
+  extraHeaders: http.OutgoingHttpHeaders,
 ) {
   if (res.headersSent || res.writableEnded || res.destroyed) return
-  const payload = JSON.stringify(body)
   res.writeHead(status, {
-    'content-type': 'application/json',
+    'content-type': contentType,
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
     ...extraHeaders,
@@ -98,21 +99,13 @@ function sendJson(
   res.end(payload)
 }
 
-function sendText(
+function sendJson(
   res: http.ServerResponse,
   status: number,
-  text: string,
+  body: Record<string, string>,
   extraHeaders: http.OutgoingHttpHeaders = {},
 ) {
-  if (res.headersSent || res.writableEnded || res.destroyed) return
-  const payload = `${text}\n`
-  res.writeHead(status, {
-    'content-type': 'text/plain; charset=utf-8',
-    'content-length': Buffer.byteLength(payload),
-    'cache-control': 'no-store',
-    ...extraHeaders,
-  })
-  res.end(payload)
+  sendBody(res, status, 'application/json', JSON.stringify(body), extraHeaders)
 }
 
 /**
@@ -120,9 +113,11 @@ function sendText(
  * can be the real token with one character wrong.
  *
  * The first refusal after a quiet spell is written at once. Later ones are
- * counted and written as one line when the interval since the last line ends.
- * So every refusal is in the log within one interval of happening, and lines
- * are never closer together than that. `stop` writes a count still waiting.
+ * counted and written as one line when the interval since the last line ends,
+ * so each refusal is written within one interval, and those lines are at least
+ * one interval apart. `stop` writes a count still waiting at once, and the
+ * next run of the proxy starts a new reporter, so lines on either side of a
+ * stop can be seconds apart.
  */
 export function refusalReporter(
   intervalMs: number,
@@ -222,8 +217,8 @@ export async function runWalletRpcProxy({
     if (authorized && res.shouldKeepAlive)
       res.setHeader('Keep-Alive', KEEP_ALIVE_HINT)
 
-    // A preflight carries no secret and is answered either way, so a browser
-    // goes on to send the request and can read why it was refused.
+    // A preflight is answered with or without the token, so a browser goes on
+    // to send the request and can read why it was refused. It authorizes nothing.
     if (req.method === 'OPTIONS') {
       req.resume()
       res.writeHead(204, {
@@ -246,7 +241,13 @@ export async function runWalletRpcProxy({
       const headers = { ...CLOSE, 'access-control-allow-origin': '*' }
       // A person who opens the bare address in a browser gets a sentence, not JSON.
       if (req.method === 'GET' || req.method === 'HEAD')
-        sendText(res, 401, unauthorizedHint, headers)
+        sendBody(
+          res,
+          401,
+          'text/plain; charset=utf-8',
+          `${unauthorizedHint}\n`,
+          headers,
+        )
       else
         sendJson(
           res,

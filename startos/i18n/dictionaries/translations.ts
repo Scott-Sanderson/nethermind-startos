@@ -62,7 +62,6 @@ export default {
     '58': 'Sincronizando nodos de estado • Cabecera ${header} / ${target}',
     '59': 'Sincronizando estado (bloque objetivo ${highest})',
     '60': 'La ejecución se está sincronizando',
-    '61': 'En el bloque ${block} (${age} detrás); esperando al consenso',
     '62': 'Sincronización de ejecución completada',
     '63': 'Nethermind ha terminado de sincronizar Ethereum Mainnet en el bloque ${block}.',
     '64': 'Nethermind ha terminado de sincronizar Ethereum Mainnet.',
@@ -188,11 +187,16 @@ export default {
     '165':
       'Esta dirección necesita su token de Wallet RPC. En StartOS, abra Nethermind, vaya a Acciones → URL de Wallet RPC y copie desde allí la URL completa. Si generó un token nuevo, la URL anterior ya no funciona.',
     '166':
-      'En el bloque ${block}, sin bloque nuevo desde hace ${age}; esperando al consenso',
+      'En el bloque ${block}, el bloque más reciente tiene ${age} de antigüedad; revise el cliente de consenso',
     '167':
-      'El nodo va por detrás de la cabeza de la cadena; las carteras mostrarían datos antiguos hasta que Sincronización de ejecución esté sincronizada',
+      'Las carteras pueden mostrar datos desactualizados. Consulte Sincronización de ejecución.',
     '168': 'token-de-Acciones-URL-de-Wallet-RPC',
     '169': 'RPC de cartera (requiere token)',
+    '170': 'El bloque más reciente tiene ${age} de antigüedad',
+    '171':
+      'En el bloque ${block}, el bloque más reciente tiene fecha ${ahead} por delante del reloj del servidor; revise la hora del servidor',
+    '172':
+      'El bloque más reciente tiene fecha ${ahead} por delante del reloj del servidor',
   },
   de_DE: {
     '0': 'Wallet-RPC',
@@ -255,7 +259,6 @@ export default {
     '58': 'Synchronisiere Zustandsknoten • Header ${header} / ${target}',
     '59': 'Synchronisiere Zustand (Zielblock ${highest})',
     '60': 'Ausführung wird synchronisiert',
-    '61': 'Bei Block ${block} (${age} zurück); warte auf Konsens',
     '62': 'Ausführungs-Synchronisierung abgeschlossen',
     '63': 'Nethermind hat die Synchronisierung mit Ethereum Mainnet bei Block ${block} abgeschlossen.',
     '64': 'Nethermind hat die Synchronisierung mit Ethereum Mainnet abgeschlossen.',
@@ -382,11 +385,15 @@ export default {
     '165':
       'Diese Adresse benötigt Ihr Wallet-RPC-Token. Öffnen Sie in StartOS Nethermind, gehen Sie zu Aktionen → Wallet-RPC-URL und kopieren Sie dort die vollständige URL. Wenn Sie ein neues Token erzeugt haben, funktioniert die alte URL nicht mehr.',
     '166':
-      'Bei Block ${block}, seit ${age} kein neuer Block; warte auf Konsens',
+      'Bei Block ${block}, neuester Block ist ${age} alt; Konsens-Client prüfen',
     '167':
-      'Der Node liegt hinter der Spitze der Chain; Wallets würden veraltete Daten zeigen, bis Ausführungs-Synchronisierung synchron ist',
+      'Wallets können veraltete Daten anzeigen. Prüfen Sie die Ausführungs-Synchronisierung.',
     '168': 'Token-aus-Aktionen-Wallet-RPC-URL',
     '169': 'Wallet-RPC (Token erforderlich)',
+    '170': 'Neuester Block ist ${age} alt',
+    '171':
+      'Bei Block ${block}, neuester Block ist ${ahead} später datiert als die Serveruhr; Serverzeit prüfen',
+    '172': 'Neuester Block ist ${ahead} später datiert als die Serveruhr',
   },
   pl_PL: {
     '0': 'Wallet RPC',
@@ -449,7 +456,6 @@ export default {
     '58': 'Synchronizacja węzłów stanu • Nagłówek ${header} / ${target}',
     '59': 'Synchronizacja stanu (docelowy blok ${highest})',
     '60': 'Synchronizacja wykonawcza w toku',
-    '61': 'Na bloku ${block} (${age} w tyle); oczekiwanie na konsensus',
     '62': 'Synchronizacja wykonawcza zakończona',
     '63': 'Nethermind zakończył synchronizację Ethereum Mainnet na bloku ${block}.',
     '64': 'Nethermind zakończył synchronizację Ethereum Mainnet.',
@@ -575,11 +581,15 @@ export default {
     '165':
       'Ten adres wymaga Twojego tokena Wallet RPC. W StartOS otwórz Nethermind, przejdź do Akcje → Adres URL Wallet RPC i skopiuj stamtąd pełny adres URL. Jeśli wygenerowano nowy token, stary adres URL już nie działa.',
     '166':
-      'Blok ${block}, brak nowego bloku od ${age}; oczekiwanie na konsensus',
+      'Blok ${block}, najnowszy blok ma ${age}; sprawdź klienta konsensusu',
     '167':
-      'Węzeł jest za czołem łańcucha; portfele pokazywałyby stare dane, dopóki Synchronizacja wykonawcza się nie zsynchronizuje',
+      'Portfele mogą wyświetlać nieaktualne dane. Sprawdź Synchronizację wykonawczą.',
     '168': 'token-z-menu-Akcje-Adres-URL-Wallet-RPC',
     '169': 'Wallet RPC (wymaga tokena)',
+    '170': 'Najnowszy blok ma ${age}',
+    '171':
+      'Blok ${block}, najnowszy blok ma datę o ${ahead} późniejszą niż zegar serwera; sprawdź czas serwera',
+    '172': 'Najnowszy blok ma datę o ${ahead} późniejszą niż zegar serwera',
   },
   fr_FR: {
     '0': 'RPC de portefeuille',
@@ -642,7 +652,6 @@ export default {
     '58': 'Synchronisation des nœuds d’état • En-tête ${header} / ${target}',
     '59': 'Synchronisation de l’état (bloc cible ${highest})',
     '60': 'Synchronisation d’exécution en cours',
-    '61': 'Au bloc ${block} (${age} de retard) ; en attente du consensus',
     '62': 'Synchronisation d’exécution terminée',
     '63': 'Nethermind a terminé la synchronisation d’Ethereum Mainnet au bloc ${block}.',
     '64': 'Nethermind a terminé la synchronisation d’Ethereum Mainnet.',
@@ -769,10 +778,15 @@ export default {
     '165':
       'Cette adresse nécessite votre jeton Wallet RPC. Dans StartOS, ouvrez Nethermind, allez dans Actions → URL RPC de portefeuille et copiez-y l’URL complète. Si vous avez généré un nouveau jeton, l’ancienne URL ne fonctionne plus.',
     '166':
-      'Au bloc ${block}, aucun nouveau bloc depuis ${age} ; en attente du consensus',
+      'Au bloc ${block}, le bloc le plus récent remonte à ${age} ; vérifiez le client de consensus',
     '167':
-      'Le nœud est en retard sur la tête de la chaîne ; les portefeuilles afficheraient des données anciennes jusqu’à ce que Synchronisation d’exécution soit synchronisée',
+      'Les portefeuilles peuvent afficher des données obsolètes. Consultez Synchronisation d’exécution.',
     '168': 'jeton-depuis-Actions-URL-RPC-de-portefeuille',
     '169': 'RPC de portefeuille (jeton requis)',
+    '170': 'Le bloc le plus récent remonte à ${age}',
+    '171':
+      'Au bloc ${block}, le bloc le plus récent est daté de ${ahead} en avance sur l’horloge du serveur ; vérifiez l’heure du serveur',
+    '172':
+      'Le bloc le plus récent est daté de ${ahead} en avance sur l’horloge du serveur',
   },
 } satisfies Record<string, LangDict>

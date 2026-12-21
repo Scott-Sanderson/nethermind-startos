@@ -49,7 +49,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
     // each address ends in a placeholder that says where the token comes from.
     // That page cuts an address to one line, and a window narrower than about
     // 1400 px loses the placeholder, so the name above says it too: the name is
-    // the page's title and is never cut.
+    // the page's title, and it was shown whole at every window width tried.
     path: `/${i18n('token-from-Actions-Wallet-RPC-URL')}`,
     query: {},
   })
