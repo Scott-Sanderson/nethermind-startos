@@ -197,6 +197,8 @@ export default {
       'En el bloque ${block}, el bloque más reciente tiene fecha ${ahead} por delante del reloj del servidor; revise la hora del servidor',
     '172':
       'El bloque más reciente tiene fecha ${ahead} por delante del reloj del servidor',
+    '173':
+      'Se ha reemplazado el token de Wallet RPC. Las URL anteriores ya no funcionan.',
   },
   de_DE: {
     '0': 'Wallet-RPC',
@@ -394,6 +396,8 @@ export default {
     '171':
       'Bei Block ${block}, neuester Block ist ${ahead} später datiert als die Serveruhr; Serverzeit prüfen',
     '172': 'Neuester Block ist ${ahead} später datiert als die Serveruhr',
+    '173':
+      'Das Wallet-RPC-Token wurde ersetzt. Die bisherigen URLs funktionieren nicht mehr.',
   },
   pl_PL: {
     '0': 'Wallet RPC',
@@ -590,6 +594,8 @@ export default {
     '171':
       'Blok ${block}, najnowszy blok ma datę o ${ahead} późniejszą niż zegar serwera; sprawdź czas serwera',
     '172': 'Najnowszy blok ma datę o ${ahead} późniejszą niż zegar serwera',
+    '173':
+      'Token Wallet RPC został zastąpiony. Dotychczasowe adresy URL już nie działają.',
   },
   fr_FR: {
     '0': 'RPC de portefeuille',
@@ -788,5 +794,7 @@ export default {
       'Au bloc ${block}, le bloc le plus récent est daté de ${ahead} en avance sur l’horloge du serveur ; vérifiez l’heure du serveur',
     '172':
       'Le bloc le plus récent est daté de ${ahead} en avance sur l’horloge du serveur',
+    '173':
+      'Le jeton Wallet RPC a été remplacé. Les anciennes URL ne fonctionnent plus.',
   },
 } satisfies Record<string, LangDict>

@@ -172,6 +172,7 @@ const dict = {
   'Newest block ${age} old': 170,
   'At block ${block}, newest block is dated ${ahead} ahead of the server clock; check the server time': 171,
   'Newest block dated ${ahead} ahead of the server clock': 172,
+  'Wallet RPC token replaced. Previously copied URLs no longer work.': 173,
 } as const
 
 export type I18nKey = keyof typeof dict

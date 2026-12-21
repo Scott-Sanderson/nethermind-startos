@@ -58,28 +58,38 @@ export const walletRpc = sdk.Action.withInput(
         ]
       : []
 
-    if (bases.length === 0)
+    const hasHttpsAddress = bases.length > 0
+    let token = ''
+    // Revocation must not require re-enabling a disabled address.
+    if (input.rotate || hasHttpsAddress) {
+      await storeJson.update(effects, (current) => {
+        const store = current ?? storeJson.validate({})
+        token =
+          (!input.rotate && store.walletRpcToken) || generateWalletRpcToken()
+        return token === store.walletRpcToken
+          ? null
+          : { ...store, walletRpcToken: token }
+      })
+    }
+
+    if (!hasHttpsAddress) {
+      const instructions = i18n(
+        'No HTTPS address is enabled on Wallet RPC. Enable one under Interfaces → Wallet RPC (needs token), then run this action again.',
+      )
       return {
         version: '1',
         title: i18n('Wallet RPC URL'),
-        message: i18n(
-          'No HTTPS address is enabled on Wallet RPC. Enable one under Interfaces → Wallet RPC (needs token), then run this action again.',
-        ),
+        message: input.rotate
+          ? [
+              i18n(
+                'Wallet RPC token replaced. Previously copied URLs no longer work.',
+              ),
+              instructions,
+            ].join('\n\n')
+          : instructions,
         result: null,
       }
-
-    // Only once there is a URL to show: a new token with nowhere to show it
-    // would break every saved URL and give the user nothing to paste.
-    // Decided under the file's writer lock, so the URL carries the token stored.
-    let token = ''
-    await storeJson.update(effects, (current) => {
-      const store = current ?? storeJson.validate({})
-      token =
-        (!input.rotate && store.walletRpcToken) || generateWalletRpcToken()
-      return token === store.walletRpcToken
-        ? null
-        : { ...store, walletRpcToken: token }
-    })
+    }
 
     return {
       version: '1',
